@@ -26,7 +26,7 @@ No third-party dependencies on any OS, and no admin/root needed.
 powershell -ExecutionPolicy Bypass -File .\windows\install.ps1
 ```
 
-Each install gives you a CLI with the same verbs: `status`, `toggle`, `enable`, `disable`, `apply`.
+Each install gives you a CLI with the same verbs: `status`, `toggle`, `enable`, `disable`, `apply` (Windows also has `extend` to force all monitors back on).
 
 ## Settings window
 

@@ -7,9 +7,9 @@
 
  Dongle absent + "keep external" -> external screen only     (DisplaySwitch.exe /external)
 
- Usage: DongleDisplay.ps1 [run|settings|status|enable|disable|toggle|apply]   (default: run = tray app)
+ Usage: DongleDisplay.ps1 [run|settings|status|enable|disable|toggle|apply|extend]   (default: run = tray app)
 #>
-param([ValidateSet('run', 'settings', 'status', 'enable', 'disable', 'toggle', 'apply')][string]$Cmd = 'run')
+param([ValidateSet('run', 'settings', 'status', 'enable', 'disable', 'toggle', 'apply', 'extend')][string]$Cmd = 'run')
 
 # ---- config (edit via the Settings window: `DongleDisplay.ps1 settings` or tray -> Settings) ----
 $CfgDir = Join-Path $env:APPDATA 'DongleDisplay'
@@ -99,10 +99,55 @@ public static class DispTool
         return res;
     }
 
+    const uint DM_BITSPERPEL = 0x40000, DM_DISPLAYFREQUENCY = 0x400000;
+
+    // Filled by KeepOnly: the layout BEFORE it changed anything (output|x|y|w|h|hz|bpp|primary;...)
+    public static string LastSnapshot = "";
+
+    static string Snap(List<MonInfo> all)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var m in all)
+        {
+            if (!m.Attached) continue;
+            var d = new DEVMODE();
+            d.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+            if (!EnumDisplaySettings(m.Output, -1, ref d)) continue;
+            sb.AppendFormat("{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7};", m.Output, d.dmPositionX, d.dmPositionY,
+                d.dmPelsWidth, d.dmPelsHeight, d.dmDisplayFrequency, d.dmBitsPerPel, m.Primary ? 1 : 0);
+        }
+        return sb.ToString();
+    }
+
+    // Put every output back exactly as the snapshot says (original positions, modes, main display).
+    public static string Restore(string snap)
+    {
+        var items = new List<string[]>();
+        foreach (var part in snap.Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries)) items.Add(part.Split('|'));
+        if (items.Count == 0) return "empty snapshot";
+        items.Sort(delegate (string[] a, string[] b) { return string.Compare(b[7], a[7]); });  // main display first
+        foreach (var it in items)
+        {
+            var dm = new DEVMODE();
+            dm.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+            dm.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_BITSPERPEL;
+            dm.dmPositionX = int.Parse(it[1]); dm.dmPositionY = int.Parse(it[2]);
+            dm.dmPelsWidth = uint.Parse(it[3]); dm.dmPelsHeight = uint.Parse(it[4]);
+            dm.dmDisplayFrequency = uint.Parse(it[5]); dm.dmBitsPerPel = uint.Parse(it[6]);
+            uint flags = CDS_UPDATEREGISTRY | CDS_NORESET;
+            if (it[7] == "1") flags |= CDS_SET_PRIMARY;
+            int r = ChangeDisplaySettingsEx(it[0], ref dm, IntPtr.Zero, flags, IntPtr.Zero);
+            if (r != 0) return "restore " + it[0] + " failed (" + r + ")";
+        }
+        int a2 = ChangeDisplaySettingsEx(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero);
+        return a2 == 0 ? "ok" : "apply failed (" + a2 + ")";
+    }
+
     // Make `keeper` the main display at (0,0) and detach every other attached output.
     public static string KeepOnly(string keeper)
     {
         var all = List();
+        LastSnapshot = Snap(all);
         var dm = new DEVMODE();
         dm.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
         if (!EnumDisplaySettings(keeper, -1, ref dm)) return "cannot read mode of " + keeper;
@@ -186,6 +231,28 @@ function Get-Monitors {
     return $list
 }
 
+$SnapFile = Join-Path $CfgDir 'layout.snap'   # layout saved right before a monitor was switched off
+
+# Bring every monitor back. A detached monitor can vanish from the enumeration, so do NOT rely on
+# "attached < connected": use the saved layout if we have one, else fall back to /extend.
+function Invoke-Extend([int]$attachedCount, [int]$connectedCount, [switch]$Force) {
+    if (Test-Path $SnapFile) {
+        $r = [DispTool]::Restore((Get-Content $SnapFile -Raw).Trim())
+        Remove-Item $SnapFile -ErrorAction SilentlyContinue
+        if ($r -eq 'ok') { return 'extended (layout restored)' }
+        Invoke-DisplaySwitch '/extend'
+        return "extended via /extend (layout restore failed: $r)"
+    }
+    # no snapshot (e.g. isolated by an older version): /extend if a monitor looks missing, but not more than every 30s
+    if ($Force -or $attachedCount -lt $connectedCount -or $attachedCount -le 1) {
+        if (-not $Force -and $script:lastExtend -and ((Get-Date) - $script:lastExtend).TotalSeconds -lt 30) { return 'none' }
+        $script:lastExtend = Get-Date
+        Invoke-DisplaySwitch '/extend'
+        return 'extended'
+    }
+    return 'none'
+}
+
 # Idempotent: only changes the display when the current shape differs from the wanted one.
 #   any dongle present -> extend onto every connected monitor
 #   all unplugged      -> only the monitor picked in Settings (keep_on) stays on
@@ -196,10 +263,7 @@ function Sync-Display {
     if ($mons.Count -eq 0) { return 'none' }   # enumeration failed: never touch anything
     $attached = @($mons | Where-Object { $_.Attached })
 
-    if ($present) {
-        if ($attached.Count -lt $mons.Count) { Invoke-DisplaySwitch '/extend'; return 'extended' }
-        return 'none'
-    }
+    if ($present) { return Invoke-Extend $attached.Count $mons.Count }
 
     # old configs from before per-monitor selection: 'builtin' / 'external'
     if ($c.keep_on -eq 'builtin' -or $c.keep_on -eq 'external') {
@@ -224,6 +288,7 @@ function Sync-Display {
     if ($others.Count -eq 0) { return 'none' }
     $r = [DispTool]::KeepOnly($keeper.Output)
     if ($r -ne 'ok') { return "failed: $r" }
+    if (-not (Test-Path $SnapFile) -and [DispTool]::LastSnapshot) { [DispTool]::LastSnapshot | Set-Content -Path $SnapFile -Encoding ASCII }
     return "only: $($keeper.Label)"
 }
 
@@ -362,6 +427,7 @@ switch ($Cmd) {
     'disable' { Set-Enabled $false; 'disabled: display left alone'; return }
     'toggle' { Set-Enabled (-not (Test-Enabled)); 'now ' + $(if (Test-Enabled) { 'ON' } else { 'OFF' }); return }
     'apply' { Sync-Display; return }
+    'extend' { Invoke-Extend 0 0 -Force; return }   # manual: bring all monitors back right now
 }
 
 # ---- tray app ---------------------------------------------------------------
