@@ -21,26 +21,39 @@ New-Item -ItemType Directory -Force -Path $CfgDir | Out-Null
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
 function Get-Cfg {
-    # defaults: the VXE dongle, built-in screen stays on when it is unplugged
-    $c = [ordered]@{ vendor = '3554'; product = 'F58A'; dongle_name = 'Compx VXE NordicMouse 1K Dongle'; keep_on = 'builtin' }
+    # defaults: the VXE dongle, built-in screen stays on when everything is unplugged
+    $c = [ordered]@{
+        dongles = @([pscustomobject]@{ vendor = '3554'; product = 'F58A'; name = 'Compx VXE NordicMouse 1K Dongle' })
+        keep_on = 'builtin'
+    }
     if (Test-Path $CfgFile) {
         try {
             $j = Get-Content $CfgFile -Raw | ConvertFrom-Json
-            foreach ($k in @($c.Keys)) { if ($j.$k) { $c[$k] = [string]$j.$k } }
+            if ($j.dongles) {
+                $c.dongles = @($j.dongles | ForEach-Object { [pscustomobject]@{ vendor = [string]$_.vendor; product = [string]$_.product; name = [string]$_.name } })
+            } elseif ($j.vendor) {  # old single-dongle config
+                $c.dongles = @([pscustomobject]@{ vendor = [string]$j.vendor; product = [string]$j.product; name = [string]$j.dongle_name })
+            }
+            if ($j.keep_on) { $c.keep_on = [string]$j.keep_on }
         } catch { }
     }
     return $c
 }
-function Save-Cfg($c) { $c | ConvertTo-Json | Set-Content -Path $CfgFile -Encoding UTF8 }
+function Save-Cfg($c) { $c | ConvertTo-Json -Depth 4 | Set-Content -Path $CfgFile -Encoding UTF8 }
 
 function Test-Enabled { -not (Test-Path $Flag) }
 function Set-Enabled([bool]$on) {
     if ($on) { Remove-Item $Flag -ErrorAction SilentlyContinue } else { New-Item -ItemType File -Force -Path $Flag | Out-Null }
 }
 function Test-Dongle {
+    # True if ANY configured dongle is attached
     $c = Get-Cfg
-    $prefix = "USB\VID_$($c.vendor)&PID_$($c.product)*"
-    [bool](Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like $prefix })
+    $ids = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | ForEach-Object { $_.InstanceId })
+    foreach ($d in $c.dongles) {
+        $prefix = "USB\VID_$($d.vendor)&PID_$($d.product)*"
+        if ($ids | Where-Object { $_ -like $prefix }) { return $true }
+    }
+    return $false
 }
 function Get-ScreenCount { [System.Windows.Forms.Screen]::AllScreens.Length }
 function Invoke-DisplaySwitch([string]$mode) {
@@ -96,7 +109,7 @@ function Show-Settings {
     $f = New-Object System.Windows.Forms.Form
     $f.Text = 'jankyKVM settings'; $f.StartPosition = 'CenterScreen'
     $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
-    $f.ClientSize = New-Object System.Drawing.Size(460, 300)
+    $f.ClientSize = New-Object System.Drawing.Size(460, 410)
     $f.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 
     function New-Lbl($text, $y, $bold) {
@@ -107,43 +120,44 @@ function Show-Settings {
         else { $l.ForeColor = [System.Drawing.Color]::DimGray }
         $f.Controls.Add($l)
     }
-    New-Lbl 'Trigger dongle' 14 $true
-    New-Lbl 'When this USB device is plugged in, the displays are extended.' 34 $false
-    $dd = New-Object System.Windows.Forms.ComboBox
-    $dd.DropDownStyle = 'DropDownList'; $dd.Location = New-Object System.Drawing.Point(16, 58); $dd.Size = New-Object System.Drawing.Size(372, 24)
-    $f.Controls.Add($dd)
+    New-Lbl 'Trigger dongles' 14 $true
+    New-Lbl 'Tick one or more. When ANY ticked device is plugged in, the displays are extended.' 34 $false
+    $lb = New-Object System.Windows.Forms.CheckedListBox
+    $lb.CheckOnClick = $true; $lb.Location = New-Object System.Drawing.Point(16, 58); $lb.Size = New-Object System.Drawing.Size(428, 120)
+    $f.Controls.Add($lb)
     $rf = New-Object System.Windows.Forms.Button
-    $rf.Text = 'Rescan'; $rf.Location = New-Object System.Drawing.Point(394, 57); $rf.Size = New-Object System.Drawing.Size(50, 26)
+    $rf.Text = 'Rescan USB devices'; $rf.Location = New-Object System.Drawing.Point(16, 184); $rf.Size = New-Object System.Drawing.Size(140, 26)
     $f.Controls.Add($rf)
 
     $script:devs = @()
     $fill = {
-        param($selV, $selP)
-        $dd.Items.Clear(); $script:devs = @(Get-UsbDevices)
-        if (-not ($script:devs | Where-Object { $_.Vendor -eq $selV -and $_.Product -eq $selP })) {
-            $script:devs += [pscustomobject]@{ Vendor = $selV; Product = $selP; Name = "$($c.dongle_name) (not connected)" }
+        param($checked)   # array of "VID:PID" strings that should be ticked
+        $lb.Items.Clear(); $script:devs = @(Get-UsbDevices)
+        foreach ($d in $c.dongles) {
+            if (-not ($script:devs | Where-Object { $_.Vendor -eq $d.vendor -and $_.Product -eq $d.product })) {
+                $script:devs += [pscustomobject]@{ Vendor = $d.vendor; Product = $d.product; Name = "$($d.name) (not connected)" }
+            }
         }
-        $idx = 0
         for ($i = 0; $i -lt $script:devs.Count; $i++) {
             $d = $script:devs[$i]
-            [void]$dd.Items.Add("$($d.Name)  [$($d.Vendor):$($d.Product)]")
-            if ($d.Vendor -eq $selV -and $d.Product -eq $selP) { $idx = $i }
+            $idx = $lb.Items.Add("$($d.Name)  [$($d.Vendor):$($d.Product)]")
+            $lb.SetItemChecked($idx, ($checked -contains "$($d.Vendor):$($d.Product)"))
         }
-        $dd.SelectedIndex = $idx
     }
-    & $fill $c.vendor $c.product
+    & $fill @($c.dongles | ForEach-Object { "$($_.vendor):$($_.product)" })
     $rf.Add_Click({
-        $cur = $script:devs[$dd.SelectedIndex]
-        & $fill $cur.Vendor $cur.Product
+        $now = @()
+        for ($i = 0; $i -lt $script:devs.Count; $i++) { if ($lb.GetItemChecked($i)) { $now += "$($script:devs[$i].Vendor):$($script:devs[$i].Product)" } }
+        & $fill $now
     })
 
-    New-Lbl 'Screen kept ON when the dongle is unplugged' 102 $true
-    New-Lbl 'The other screen is switched off. With the dongle plugged in, both are extended.' 122 $false
+    New-Lbl 'Screen kept ON when the dongles are unplugged' 222 $true
+    New-Lbl 'The other screen is switched off. With a dongle plugged in, both are extended.' 242 $false
     $names = @(Get-MonitorNames)
     $extLabel = 'External monitor'
     if ($names.Count -gt 0) { $extLabel += ' (' + ($names -join ', ') + ')' }
     $mk = New-Object System.Windows.Forms.ComboBox
-    $mk.DropDownStyle = 'DropDownList'; $mk.Location = New-Object System.Drawing.Point(16, 146); $mk.Size = New-Object System.Drawing.Size(428, 24)
+    $mk.DropDownStyle = 'DropDownList'; $mk.Location = New-Object System.Drawing.Point(16, 266); $mk.Size = New-Object System.Drawing.Size(428, 24)
     [void]$mk.Items.Add('Built-in display (laptop screen)')
     [void]$mk.Items.Add($extLabel)
     $mk.SelectedIndex = $(if ($c.keep_on -eq 'external') { 1 } else { 0 })
@@ -151,24 +165,31 @@ function Show-Settings {
 
     $cb = New-Object System.Windows.Forms.CheckBox
     $cb.Text = 'Automatic switching enabled'; $cb.Checked = (Test-Enabled)
-    $cb.Location = New-Object System.Drawing.Point(16, 190); $cb.Size = New-Object System.Drawing.Size(428, 22)
+    $cb.Location = New-Object System.Drawing.Point(16, 310); $cb.Size = New-Object System.Drawing.Size(428, 22)
     $f.Controls.Add($cb)
 
     $st = New-Object System.Windows.Forms.Label
-    $st.Location = New-Object System.Drawing.Point(16, 226); $st.Size = New-Object System.Drawing.Size(428, 18)
+    $st.Location = New-Object System.Drawing.Point(16, 346); $st.Size = New-Object System.Drawing.Size(428, 18)
     $f.Controls.Add($st)
 
     $save = New-Object System.Windows.Forms.Button
-    $save.Text = 'Save'; $save.Location = New-Object System.Drawing.Point(288, 258); $save.Size = New-Object System.Drawing.Size(75, 28)
+    $save.Text = 'Save'; $save.Location = New-Object System.Drawing.Point(288, 372); $save.Size = New-Object System.Drawing.Size(75, 28)
     $close = New-Object System.Windows.Forms.Button
-    $close.Text = 'Close'; $close.Location = New-Object System.Drawing.Point(369, 258); $close.Size = New-Object System.Drawing.Size(75, 28)
+    $close.Text = 'Close'; $close.Location = New-Object System.Drawing.Point(369, 372); $close.Size = New-Object System.Drawing.Size(75, 28)
     $f.Controls.Add($save); $f.Controls.Add($close)
     $f.AcceptButton = $save; $f.CancelButton = $close
     $close.Add_Click({ $f.Close() })
     $save.Add_Click({
-        $d = $script:devs[$dd.SelectedIndex]
-        $nm = $d.Name -replace ' \(not connected\)$', ''
-        Save-Cfg ([ordered]@{ vendor = $d.Vendor; product = $d.Product; dongle_name = $nm; keep_on = $(if ($mk.SelectedIndex -eq 1) { 'external' } else { 'builtin' }) })
+        $picked = @()
+        for ($i = 0; $i -lt $script:devs.Count; $i++) {
+            if ($lb.GetItemChecked($i)) {
+                $d = $script:devs[$i]
+                $picked += [pscustomobject]@{ vendor = $d.Vendor; product = $d.Product; name = ($d.Name -replace ' \(not connected\)$', '') }
+            }
+        }
+        if ($picked.Count -eq 0) { $st.Text = 'Tick at least one dongle.'; return }
+        $c.dongles = $picked
+        Save-Cfg ([ordered]@{ dongles = $picked; keep_on = $(if ($mk.SelectedIndex -eq 1) { 'external' } else { 'builtin' }) })
         Set-Enabled $cb.Checked
         $st.Text = 'Saved. The tray app applies it within a couple of seconds.'
     })
@@ -181,7 +202,7 @@ switch ($Cmd) {
     'status' {
         $c = Get-Cfg
         'auto-extend : ' + $(if (Test-Enabled) { 'ON' } else { 'OFF' })
-        "dongle $($c.vendor):$($c.product) ($($c.dongle_name)) : " + $(if (Test-Dongle) { 'PRESENT' } else { 'absent' })
+        'dongles      : ' + (($c.dongles | ForEach-Object { "$($_.vendor):$($_.product) ($($_.name))" }) -join ', ') + ' -> ' + $(if (Test-Dongle) { 'PRESENT' } else { 'absent' })
         "keep on when unplugged: $($c.keep_on)"
         'active screens: ' + (Get-ScreenCount)
         return

@@ -25,9 +25,8 @@ CFG_DIR = os.path.expanduser("~/.config/dongle-display")
 DISABLED_FLAG = os.path.join(CFG_DIR, "disabled")  # file exists => mechanism OFF
 CFG_FILE = os.path.join(CFG_DIR, "config.json")
 DEFAULTS = {
-    "vendor": VENDOR,
-    "product": PRODUCT,
-    "dongle_name": "Compx VXE NordicMouse 1K Dongle",
+    # any ONE of these being plugged in counts as "dongle present" (OR)
+    "dongles": [{"vendor": VENDOR, "product": PRODUCT, "name": "Compx VXE NordicMouse 1K Dongle"}],
     "keep_on": "builtin",  # monitor left ON when the dongle is unplugged: "builtin" or a connector like "HDMI-1"
     "layout": "right",  # where the external sits relative to the built-in: right|left|above|below
     "external_is_primary": True,
@@ -46,7 +45,11 @@ def load_cfg():
     cfg = dict(DEFAULTS)
     try:
         with open(CFG_FILE) as f:
-            cfg.update(json.load(f))
+            raw = json.load(f)
+        if "dongles" not in raw and "vendor" in raw:  # old single-dongle config
+            raw["dongles"] = [{"vendor": raw["vendor"], "product": raw.get("product", ""),
+                               "name": raw.get("dongle_name", "Dongle")}]
+        cfg.update(raw)
     except FileNotFoundError:
         pass
     except Exception as e:  # bad JSON shouldn't kill the daemon
@@ -70,15 +73,11 @@ def set_enabled(on):
 
 
 def dongle_present(cfg):
+    """True if ANY configured dongle is attached."""
+    wanted = {(d["vendor"].lower(), d["product"].lower()) for d in cfg["dongles"]}
     for d in glob.glob("/sys/bus/usb/devices/*"):
-        try:
-            with open(d + "/idVendor") as f:
-                v = f.read().strip()
-            with open(d + "/idProduct") as f:
-                p = f.read().strip()
-        except OSError:
-            continue
-        if v == cfg["vendor"] and p == cfg["product"]:
+        v, p = _rd(d + "/idVendor").lower(), _rd(d + "/idProduct").lower()
+        if (v, p) in wanted:
             return True
     return False
 
@@ -210,6 +209,8 @@ def save_cfg(updates):
             cur = json.load(f)
     except Exception:
         cur = {}
+    for old in ("vendor", "product", "dongle_name"):  # legacy single-dongle keys
+        cur.pop(old, None)
     cur.update(updates)
     tmp = CFG_FILE + ".tmp"
     with open(tmp, "w") as f:
@@ -242,36 +243,38 @@ def run_gui():
         l.get_style_context().add_class("dim-label")
         return l
 
-    # --- dongle picker
-    box.pack_start(heading("Trigger dongle"), False, False, 0)
-    box.pack_start(hint("When this USB device is plugged in, the displays are extended."), False, False, 0)
-    dongle_row = Gtk.Box(spacing=6)
-    dongle_combo = Gtk.ComboBoxText()
-    refresh = Gtk.Button.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.BUTTON)
-    refresh.set_tooltip_text("Rescan USB devices")
-    dongle_row.pack_start(dongle_combo, True, True, 0)
-    dongle_row.pack_start(refresh, False, False, 0)
-    box.pack_start(dongle_row, False, False, 0)
-    dongles = []  # parallel to combo rows: (vendor, product, name)
+    # --- dongle checklist (any ticked device present => extend)
+    box.pack_start(heading("Trigger dongles"), False, False, 0)
+    box.pack_start(hint("Tick one or more. When ANY ticked device is plugged in, the displays are extended."), False, False, 0)
+    scroll = Gtk.ScrolledWindow()
+    scroll.set_min_content_height(150)
+    scroll.set_shadow_type(Gtk.ShadowType.IN)
+    lb = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+    scroll.add(lb)
+    refresh = Gtk.Button(label="Rescan USB devices")
+    box.pack_start(scroll, True, True, 0)
+    box.pack_start(refresh, False, False, 0)
+    rows = []  # (CheckButton, (vendor, product, name))
 
-    def fill_dongles(select=None):
-        dongle_combo.remove_all()
-        dongles.clear()
+    def fill_dongles(checked):
+        for r in lb.get_children():
+            lb.remove(r)
+        rows.clear()
         devs = list_usb_devices()
-        cur = select or (cfg["vendor"], cfg["product"])
-        if not any((v, p) == cur for v, p, _n in devs):
-            devs.append((cur[0], cur[1], (cfg.get("dongle_name") or "Configured dongle") + " — not connected"))
-        idx = 0
-        for i, (v, p, n) in enumerate(devs):
-            dongles.append((v, p, n))
-            dongle_combo.append_text(f"{n}  [{v}:{p}]")
-            if (v, p) == cur:
-                idx = i
-        dongle_combo.set_active(idx)
+        known = {(v, p) for v, p, _n in devs}
+        for d in cfg["dongles"]:  # configured but unplugged: keep them visible
+            if (d["vendor"], d["product"]) not in known:
+                devs.append((d["vendor"], d["product"], d.get("name", "Dongle") + " — not connected"))
+        for v, p, n in devs:
+            cb = Gtk.CheckButton(label=f"{n}  [{v}:{p}]")
+            cb.set_active((v, p) in checked)
+            cb.set_margin_start(6)
+            lb.add(cb)
+            rows.append((cb, (v, p, n)))
+        lb.show_all()
 
-    fill_dongles()
-    refresh.connect("clicked", lambda *_: fill_dongles(
-        (dongles[dongle_combo.get_active()][0], dongles[dongle_combo.get_active()][1]) if dongles else None))
+    fill_dongles({(d["vendor"], d["product"]) for d in cfg["dongles"]})
+    refresh.connect("clicked", lambda *_: fill_dongles({(v, p) for cb, (v, p, _n) in rows if cb.get_active()}))
 
     # --- monitor picker
     box.pack_start(heading("Monitor kept ON when the dongle is unplugged"), False, False, 0)
@@ -307,16 +310,20 @@ def run_gui():
     close.connect("clicked", lambda *_: win.destroy())
 
     def do_save(*_):
-        v, p, n = dongles[dongle_combo.get_active()]
+        picked = [{"vendor": v, "product": p, "name": n.replace(" — not connected", "")}
+                  for cb, (v, p, n) in rows if cb.get_active()]
+        if not picked:
+            status.set_text("Tick at least one dongle.")
+            return
         keep = mons[mon_combo.get_active()][0]
-        save_cfg({"vendor": v, "product": p, "dongle_name": n.replace(" — not connected", ""), "keep_on": keep})
+        save_cfg({"dongles": picked, "keep_on": keep})
         set_enabled(sw.get_active())
         status.set_text("Saved. The running service applies it within a second or two.")
 
     save.connect("clicked", do_save)
     win.show_all()
     if os.environ.get("DD_GUI_SELFTEST"):
-        print("dongles:", dongles)
+        print("dongles:", [r[1] for r in rows])
         print("monitors:", mons)
         GLib.timeout_add(1500, Gtk.main_quit)
     Gtk.main()
@@ -583,7 +590,7 @@ class Daemon:
         e("menu", "LayoutUpdated", GLib.Variant("(ui)", (self.rev, 0)))
 
     def run(self):
-        log("running; dongle", f"{VENDOR}:{PRODUCT}", "| enabled:", is_enabled())
+        log("running; dongles", [f"{d['vendor']}:{d['product']}" for d in self.cfg["dongles"]], "| enabled:", is_enabled())
         try:
             self.loop.run()
         finally:
@@ -599,7 +606,9 @@ def cli(argv):
         Daemon().run()
     elif cmd == "status":
         print("auto-extend:", "ON" if is_enabled() else "OFF")
-        print("dongle", f"{cfg['vendor']}:{cfg['product']}:", "PRESENT" if dongle_present(cfg) else "absent")
+        print("dongles:", ", ".join(f"{d['vendor']}:{d['product']} ({d.get('name', '')})" for d in cfg["dongles"]),
+              "->", "PRESENT" if dongle_present(cfg) else "absent")
+        print("keep on when unplugged:", cfg["keep_on"])
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         _s, mons, lms = mutter_state(bus)
         print("connected monitors:", [m[0][0] for m in mons])

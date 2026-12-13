@@ -24,12 +24,35 @@ let flagURL = supportDir.appendingPathComponent("disabled")  // exists => OFF
 let knownURL = supportDir.appendingPathComponent("known-displays.json")
 let cfgURL = supportDir.appendingPathComponent("config.json")
 
+struct Dongle: Codable, Equatable {
+    var vendor: String  // hex, no 0x
+    var product: String
+    var name: String
+}
+
 /// Edited through the Settings window (menu bar icon -> Settings…).
 struct Cfg: Codable {
-    var vendor = "3554"  // Compx VXE NordicMouse 1K Dongle (hex, no 0x)
-    var product = "f58a"
-    var dongle_name = "Compx VXE NordicMouse 1K Dongle"
-    var keep_on = "builtin"  // screen left ON when the dongle is unplugged: "builtin" or a display UUID
+    // any ONE of these being plugged in counts as "dongle present" (OR)
+    var dongles = [Dongle(vendor: "3554", product: "f58a", name: "Compx VXE NordicMouse 1K Dongle")]
+    var keep_on = "builtin"  // screen left ON when all dongles are unplugged: "builtin" or a display UUID
+
+    enum CodingKeys: String, CodingKey { case dongles, keep_on, vendor, product, dongle_name }
+    init() {}
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        keep_on = try c.decodeIfPresent(String.self, forKey: .keep_on) ?? "builtin"
+        if let ds = try c.decodeIfPresent([Dongle].self, forKey: .dongles) {
+            dongles = ds
+        } else if let v = try c.decodeIfPresent(String.self, forKey: .vendor) {  // old single-dongle config
+            dongles = [Dongle(vendor: v, product: try c.decodeIfPresent(String.self, forKey: .product) ?? "",
+                              name: try c.decodeIfPresent(String.self, forKey: .dongle_name) ?? "Dongle")]
+        }
+    }
+    func encode(to e: Encoder) throws {
+        var c = e.container(keyedBy: CodingKeys.self)
+        try c.encode(dongles, forKey: .dongles)
+        try c.encode(keep_on, forKey: .keep_on)
+    }
 }
 
 func loadCfg() -> Cfg {
@@ -54,19 +77,22 @@ func setEnabled(_ on: Bool) {
 
 // MARK: dongle detection (IOKit)
 
-func usbMatch(_ c: Cfg) -> CFDictionary {
+func usbMatch(_ d: Dongle) -> CFDictionary {
     let m = IOServiceMatching("IOUSBHostDevice") as NSMutableDictionary
-    m["idVendor"] = Int(c.vendor, radix: 16) ?? 0
-    m["idProduct"] = Int(c.product, radix: 16) ?? 0
+    m["idVendor"] = Int(d.vendor, radix: 16) ?? 0
+    m["idProduct"] = Int(d.product, radix: 16) ?? 0
     return m
 }
 
+/// True if ANY configured dongle is attached.
 func donglePresent() -> Bool {
-    var it: io_iterator_t = 0
-    guard IOServiceGetMatchingServices(kIOMainPortDefault, usbMatch(loadCfg()), &it) == KERN_SUCCESS else { return false }
-    defer { IOObjectRelease(it) }
-    let svc = IOIteratorNext(it)
-    if svc != 0 { IOObjectRelease(svc); return true }
+    for d in loadCfg().dongles {
+        var it: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, usbMatch(d), &it) == KERN_SUCCESS else { continue }
+        defer { IOObjectRelease(it) }
+        let svc = IOIteratorNext(it)
+        if svc != 0 { IOObjectRelease(svc); return true }
+    }
     return false
 }
 
@@ -189,10 +215,15 @@ func monitorChoices() -> [(key: String, label: String)] {
 
 // MARK: settings window
 
+final class FlippedView: NSView { override var isFlipped: Bool { true } }
+
 final class SettingsController: NSObject {
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 330),
+    static let H: CGFloat = 410
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: SettingsController.H),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
-    let dongleMenu = NSPopUpButton(frame: .zero, pullsDown: false)
+    let scroll = NSScrollView()
+    let listView = FlippedView()
+    var checks: [NSButton] = []
     let monMenu = NSPopUpButton(frame: .zero, pullsDown: false)
     let enableBox = NSButton(checkboxWithTitle: "Automatic switching enabled", target: nil, action: nil)
     let status = NSTextField(labelWithString: "")
@@ -203,6 +234,7 @@ final class SettingsController: NSObject {
     init(onSaved: @escaping () -> Void) {
         self.onSaved = onSaved
         super.init()
+        let H = SettingsController.H
         window.title = "jankyKVM settings"
         window.isReleasedWhenClosed = false
         let v = window.contentView!
@@ -210,25 +242,28 @@ final class SettingsController: NSObject {
             let l = NSTextField(labelWithString: t)
             l.font = bold ? .boldSystemFont(ofSize: 13) : .systemFont(ofSize: 11)
             l.textColor = bold ? .labelColor : .secondaryLabelColor
-            l.frame = NSRect(x: 20, y: 330 - top - 18, width: 440, height: 18)
+            l.frame = NSRect(x: 20, y: H - top - 18, width: 440, height: 18)
             v.addSubview(l)
         }
-        label("Trigger dongle", top: 16, bold: true)
-        label("When this USB device is plugged in, the displays are extended.", top: 36, bold: false)
-        dongleMenu.frame = NSRect(x: 20, y: 330 - 66 - 26, width: 350, height: 26)
-        v.addSubview(dongleMenu)
-        let rescan = NSButton(title: "Rescan", target: self, action: #selector(rescan))
-        rescan.frame = NSRect(x: 376, y: 330 - 66 - 26, width: 84, height: 26)
+        label("Trigger dongles", top: 16, bold: true)
+        label("Tick one or more. When ANY ticked device is plugged in, the displays are extended.", top: 36, bold: false)
+        scroll.frame = NSRect(x: 20, y: H - 62 - 120, width: 440, height: 120)
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        scroll.documentView = listView
+        v.addSubview(scroll)
+        let rescan = NSButton(title: "Rescan USB devices", target: self, action: #selector(rescan))
+        rescan.frame = NSRect(x: 20, y: H - 190 - 26, width: 160, height: 26)
         v.addSubview(rescan)
 
-        label("Screen kept ON when the dongle is unplugged", top: 110, bold: true)
-        label("The other screen is switched off. With the dongle plugged in, both are extended.", top: 130, bold: false)
-        monMenu.frame = NSRect(x: 20, y: 330 - 160 - 26, width: 440, height: 26)
+        label("Screen kept ON when the dongles are unplugged", top: 232, bold: true)
+        label("The other screen is switched off. With a dongle plugged in, both are extended.", top: 252, bold: false)
+        monMenu.frame = NSRect(x: 20, y: H - 278 - 26, width: 440, height: 26)
         v.addSubview(monMenu)
 
-        enableBox.frame = NSRect(x: 20, y: 330 - 206 - 22, width: 440, height: 22)
+        enableBox.frame = NSRect(x: 20, y: H - 322 - 22, width: 440, height: 22)
         v.addSubview(enableBox)
-        status.frame = NSRect(x: 20, y: 330 - 244 - 18, width: 440, height: 18)
+        status.frame = NSRect(x: 20, y: H - 356 - 18, width: 440, height: 18)
         status.textColor = .secondaryLabelColor
         v.addSubview(status)
 
@@ -242,22 +277,29 @@ final class SettingsController: NSObject {
     }
 
     func show() {
-        reload()
+        reload(checked: Set(loadCfg().dongles.map { "\($0.vendor):\($0.product)" }))
         window.center()
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }
 
-    func reload(select: (String, String)? = nil) {
+    func reload(checked: Set<String>) {
         let c = loadCfg()
-        let cur = select ?? (c.vendor, c.product)
         usb = listUSB()
-        if !usb.contains(where: { $0.v == cur.0 && $0.p == cur.1 }) {
-            usb.append((cur.0, cur.1, c.dongle_name + " (not connected)"))
+        for d in c.dongles where !usb.contains(where: { $0.v == d.vendor && $0.p == d.product }) {
+            usb.append((d.vendor, d.product, d.name + " (not connected)"))  // configured but unplugged: keep visible
         }
-        dongleMenu.removeAllItems()
-        for d in usb { dongleMenu.addItem(withTitle: "\(d.name)  [\(d.v):\(d.p)]") }
-        dongleMenu.selectItem(at: usb.firstIndex { $0.v == cur.0 && $0.p == cur.1 } ?? 0)
+        listView.subviews.forEach { $0.removeFromSuperview() }
+        checks = []
+        let rowH: CGFloat = 24
+        for (i, d) in usb.enumerated() {
+            let b = NSButton(checkboxWithTitle: "\(d.name)  [\(d.v):\(d.p)]", target: nil, action: nil)
+            b.state = checked.contains("\(d.v):\(d.p)") ? .on : .off
+            b.frame = NSRect(x: 6, y: CGFloat(i) * rowH + 2, width: 410, height: 20)
+            listView.addSubview(b)
+            checks.append(b)
+        }
+        listView.frame = NSRect(x: 0, y: 0, width: 420, height: max(CGFloat(usb.count) * rowH + 4, 116))
 
         mons = monitorChoices()
         if !mons.contains(where: { $0.key == c.keep_on }) { mons.append((c.keep_on, "\(c.keep_on) (not connected)")) }
@@ -269,16 +311,18 @@ final class SettingsController: NSObject {
     }
 
     @objc func rescan() {
-        let i = dongleMenu.indexOfSelectedItem
-        reload(select: i >= 0 && i < usb.count ? (usb[i].v, usb[i].p) : nil)
+        var now = Set<String>()
+        for (i, b) in checks.enumerated() where b.state == .on { now.insert("\(usb[i].v):\(usb[i].p)") }
+        reload(checked: now)
     }
 
     @objc func save() {
-        let d = usb[dongleMenu.indexOfSelectedItem]
         var c = Cfg()
-        c.vendor = d.v
-        c.product = d.p
-        c.dongle_name = d.name.replacingOccurrences(of: " (not connected)", with: "")
+        c.dongles = checks.enumerated().filter { $0.element.state == .on }.map {
+            Dongle(vendor: usb[$0.offset].v, product: usb[$0.offset].p,
+                   name: usb[$0.offset].name.replacingOccurrences(of: " (not connected)", with: ""))
+        }
+        if c.dongles.isEmpty { status.stringValue = "Tick at least one dongle."; return }
         c.keep_on = mons[monMenu.indexOfSelectedItem].key
         saveCfg(c)
         setEnabled(enableBox.state == .on)
@@ -393,7 +437,8 @@ switch cmd {
 case "status":
     print("auto-extend:", isEnabled() ? "ON" : "OFF")
     let c = loadCfg()
-    print("dongle \(c.vendor):\(c.product) (\(c.dongle_name)):", donglePresent() ? "PRESENT" : "absent")
+    print("dongles:", c.dongles.map { "\($0.vendor):\($0.product) (\($0.name))" }.joined(separator: ", "),
+          "->", donglePresent() ? "PRESENT" : "absent")
     print("keep on when unplugged:", c.keep_on)
     print("active displays:", displayList(online: false).map { CGDisplayIsBuiltin($0) != 0 ? "built-in" : "external(\($0))" })
 case "enable": setEnabled(true); print("enabled (running app picks it up within ~2s)")

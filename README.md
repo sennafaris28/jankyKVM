@@ -32,8 +32,8 @@ Each install gives you a CLI with the same verbs: `status`, `toggle`, `enable`, 
 
 Every OS has a small GUI (tray / menu-bar icon -> **Settings…**, or `dongle-display gui` on Linux, `DongleDisplay.ps1 settings` on Windows) where you pick:
 
-- **Trigger dongle** - any attached USB device (hubs hidden). Plugged in = displays extended.
-- **Screen kept ON when the dongle is unplugged** - the other screen is switched off. Default: built-in.
+- **Trigger dongles** - tick one or more attached USB devices (hubs hidden). When ANY ticked device is plugged in (OR), the displays are extended.
+- **Screen kept ON when all dongles are unplugged** - the other screen is switched off. Default: built-in.
 - **Automatic switching enabled** - the master toggle.
 
 Settings live in `config.json` (`~/.config/dongle-display/` on Linux, `%APPDATA%\DongleDisplay\` on Windows, `~/Library/Application Support/JankyKVM/` on macOS) and the running service applies them within a couple of seconds, no restart.
