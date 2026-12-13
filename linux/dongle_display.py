@@ -27,6 +27,8 @@ CFG_FILE = os.path.join(CFG_DIR, "config.json")
 DEFAULTS = {
     "vendor": VENDOR,
     "product": PRODUCT,
+    "dongle_name": "Compx VXE NordicMouse 1K Dongle",
+    "keep_on": "builtin",  # monitor left ON when the dongle is unplugged: "builtin" or a connector like "HDMI-1"
     "layout": "right",  # where the external sits relative to the built-in: right|left|above|below
     "external_is_primary": True,
     "scale": {"builtin": 1.0, "external": 1.0},
@@ -102,13 +104,26 @@ def split(monitors):
     return builtin, external
 
 
+def pick_keeper(cfg, monitors, builtin):
+    """The monitor that stays ON when the dongle is unplugged (falls back to built-in)."""
+    want = cfg.get("keep_on", "builtin")
+    if want != "builtin":
+        m = next((m for m in monitors if m[0][0] == want), None)
+        if m is not None:
+            return m
+    return builtin
+
+
+def build_solo(cfg, mon):
+    scale = cfg["scale"]["builtin"] if mon[2].get("is-builtin") else cfg["scale"]["external"]
+    return [(0, 0, scale, 0, True, [(mon[0][0], pick_mode(mon)[0], {})])]
+
+
 def build_config(cfg, builtin, external):
-    """Return list of logical monitors (x, y, scale, transform, primary, [(connector, mode_id, {})])."""
+    """Extended layout: list of logical monitors (x, y, scale, transform, primary, [(connector, mode_id, {})])."""
     sb, se = cfg["scale"]["builtin"], cfg["scale"]["external"]
     bm = pick_mode(builtin)
     bw, bh = int(bm[1] / sb), int(bm[2] / sb)
-    if external is None:
-        return [(0, 0, sb, 0, True, [(builtin[0][0], bm[0], {})])]
     em = pick_mode(external)
     ew, eh = int(em[1] / se), int(em[2] / se)
     lay = cfg["layout"]
@@ -142,13 +157,169 @@ def reconcile(bus, cfg, force_want=None):
         st["action"] = "no-builtin-found"
         return st
     active = {m[0] for lm in logicals for m in lm[5]}
-    ext_on = external is not None and external[0][0] in active
     want_ext = present and external is not None
-    if want_ext == ext_on and builtin[0][0] in active:
+    keeper = pick_keeper(cfg, monitors, builtin)
+    want_active = {builtin[0][0], external[0][0]} if want_ext else {keeper[0][0]}
+    if want_active == active:
         return st  # already in the desired shape
-    apply_config(bus, serial, build_config(cfg, builtin, external if want_ext else None))
-    st["action"] = "extended" if want_ext else "built-in only"
+    if want_ext:
+        apply_config(bus, serial, build_config(cfg, builtin, external))
+        st["action"] = "extended"
+    else:
+        apply_config(bus, serial, build_solo(cfg, keeper))
+        st["action"] = f"only {keeper[0][0]}"
     return st
+
+
+# ------------------------------------------------- device / monitor lists ----
+def _rd(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def list_usb_devices():
+    """[(vendor, product, name)] of attached USB devices, hubs and root hubs excluded."""
+    seen = {}
+    for d in sorted(glob.glob("/sys/bus/usb/devices/*")):
+        v, p = _rd(d + "/idVendor"), _rd(d + "/idProduct")
+        if not v or v == "1d6b" or _rd(d + "/bDeviceClass") == "09":
+            continue
+        name = " ".join(x for x in (_rd(d + "/manufacturer"), _rd(d + "/product")) if x) or "USB device"
+        seen.setdefault((v, p), name)
+    return [(v, p, n) for (v, p), n in seen.items()]
+
+
+def list_monitors(bus):
+    """[(key, label)] of connected monitors. key is 'builtin' for the laptop panel, else the connector."""
+    _s, monitors, _l = mutter_state(bus)
+    out = []
+    for m in monitors:
+        conn = m[0][0]
+        name = m[2].get("display-name", conn)
+        out.append(("builtin" if m[2].get("is-builtin") else conn, f"{name} ({conn})"))
+    return out
+
+
+def save_cfg(updates):
+    os.makedirs(CFG_DIR, exist_ok=True)
+    try:
+        with open(CFG_FILE) as f:
+            cur = json.load(f)
+    except Exception:
+        cur = {}
+    cur.update(updates)
+    tmp = CFG_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(cur, f, indent=2)
+    os.replace(tmp, CFG_FILE)
+
+
+# ------------------------------------------------------------------- GUI ----
+def run_gui():
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    cfg = load_cfg()
+
+    win = Gtk.Window(title="jankyKVM settings")
+    win.set_default_size(460, -1)
+    win.set_border_width(16)
+    win.connect("destroy", Gtk.main_quit)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    win.add(box)
+
+    def heading(text):
+        l = Gtk.Label(xalign=0)
+        l.set_markup(f"<b>{GLib.markup_escape_text(text)}</b>")
+        return l
+
+    def hint(text):
+        l = Gtk.Label(label=text, xalign=0, wrap=True)
+        l.get_style_context().add_class("dim-label")
+        return l
+
+    # --- dongle picker
+    box.pack_start(heading("Trigger dongle"), False, False, 0)
+    box.pack_start(hint("When this USB device is plugged in, the displays are extended."), False, False, 0)
+    dongle_row = Gtk.Box(spacing=6)
+    dongle_combo = Gtk.ComboBoxText()
+    refresh = Gtk.Button.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.BUTTON)
+    refresh.set_tooltip_text("Rescan USB devices")
+    dongle_row.pack_start(dongle_combo, True, True, 0)
+    dongle_row.pack_start(refresh, False, False, 0)
+    box.pack_start(dongle_row, False, False, 0)
+    dongles = []  # parallel to combo rows: (vendor, product, name)
+
+    def fill_dongles(select=None):
+        dongle_combo.remove_all()
+        dongles.clear()
+        devs = list_usb_devices()
+        cur = select or (cfg["vendor"], cfg["product"])
+        if not any((v, p) == cur for v, p, _n in devs):
+            devs.append((cur[0], cur[1], (cfg.get("dongle_name") or "Configured dongle") + " — not connected"))
+        idx = 0
+        for i, (v, p, n) in enumerate(devs):
+            dongles.append((v, p, n))
+            dongle_combo.append_text(f"{n}  [{v}:{p}]")
+            if (v, p) == cur:
+                idx = i
+        dongle_combo.set_active(idx)
+
+    fill_dongles()
+    refresh.connect("clicked", lambda *_: fill_dongles(
+        (dongles[dongle_combo.get_active()][0], dongles[dongle_combo.get_active()][1]) if dongles else None))
+
+    # --- monitor picker
+    box.pack_start(heading("Monitor kept ON when the dongle is unplugged"), False, False, 0)
+    box.pack_start(hint("The other monitor is switched off. With the dongle plugged in, both are extended."), False, False, 0)
+    mon_combo = Gtk.ComboBoxText()
+    box.pack_start(mon_combo, False, False, 0)
+    mons = list_monitors(bus)
+    if not any(k == cfg["keep_on"] for k, _l in mons):
+        mons.append((cfg["keep_on"], f"{cfg['keep_on']} — not connected"))
+    for i, (k, l) in enumerate(mons):
+        mon_combo.append_text(l)
+        if k == cfg["keep_on"]:
+            mon_combo.set_active(i)
+    if mon_combo.get_active() < 0:
+        mon_combo.set_active(0)
+
+    # --- master switch
+    sw_row = Gtk.Box(spacing=8)
+    sw = Gtk.Switch(active=is_enabled(), valign=Gtk.Align.CENTER)
+    sw_row.pack_start(Gtk.Label(label="Automatic switching enabled", xalign=0), True, True, 0)
+    sw_row.pack_start(sw, False, False, 0)
+    box.pack_start(sw_row, False, False, 6)
+
+    status = Gtk.Label(label="", xalign=0)
+    box.pack_start(status, False, False, 0)
+    btns = Gtk.Box(spacing=6, halign=Gtk.Align.END)
+    close = Gtk.Button(label="Close")
+    save = Gtk.Button(label="Save")
+    save.get_style_context().add_class("suggested-action")
+    btns.pack_start(close, False, False, 0)
+    btns.pack_start(save, False, False, 0)
+    box.pack_start(btns, False, False, 0)
+    close.connect("clicked", lambda *_: win.destroy())
+
+    def do_save(*_):
+        v, p, n = dongles[dongle_combo.get_active()]
+        keep = mons[mon_combo.get_active()][0]
+        save_cfg({"vendor": v, "product": p, "dongle_name": n.replace(" — not connected", ""), "keep_on": keep})
+        set_enabled(sw.get_active())
+        status.set_text("Saved. The running service applies it within a second or two.")
+
+    save.connect("clicked", do_save)
+    win.show_all()
+    if os.environ.get("DD_GUI_SELFTEST"):
+        print("dongles:", dongles)
+        print("monitors:", mons)
+        GLib.timeout_add(1500, Gtk.main_quit)
+    Gtk.main()
 
 
 # ------------------------------------------------------------ Tray (SNI) ----
@@ -355,6 +526,7 @@ class Daemon:
                  "enabled": GLib.Variant("b", True)}),
             (2, {"label": GLib.Variant("s", "Apply now"), "enabled": GLib.Variant("b", on)}),
             (3, {"label": GLib.Variant("s", self._detail()), "enabled": GLib.Variant("b", False)}),
+            (5, {"label": GLib.Variant("s", "Settings…"), "enabled": GLib.Variant("b", True)}),
             (4, {"label": GLib.Variant("s", "Quit"), "enabled": GLib.Variant("b", True)}),
         ]
 
@@ -395,6 +567,8 @@ class Daemon:
             self.toggle()
         elif item == 2:
             self.schedule(50)
+        elif item == 5:
+            subprocess.Popen([sys.executable, os.path.abspath(sys.argv[0]), "gui"])
         elif item == 4:
             self.loop.quit()
 
@@ -430,6 +604,8 @@ def cli(argv):
         _s, mons, lms = mutter_state(bus)
         print("connected monitors:", [m[0][0] for m in mons])
         print("active outputs:", [m[0] for lm in lms for m in lm[5]])
+    elif cmd in ("gui", "settings"):
+        run_gui()
     elif cmd in ("enable", "on"):
         set_enabled(True); print("enabled (running daemon picks it up within ~1s)")
     elif cmd in ("disable", "off"):
@@ -441,7 +617,7 @@ def cli(argv):
         force = {"extend": "extend", "solo": "solo"}.get(argv[1]) if len(argv) > 1 else None
         print(reconcile(bus, cfg, force))
     else:
-        print("usage: dongle-display [run|status|enable|disable|toggle|apply [extend|solo]]")
+        print("usage: dongle-display [run|gui|status|enable|disable|toggle|apply [extend|solo]]")
         return 2
     return 0
 

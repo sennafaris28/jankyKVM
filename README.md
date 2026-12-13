@@ -28,14 +28,21 @@ powershell -ExecutionPolicy Bypass -File .\windows\install.ps1
 
 Each install gives you a CLI with the same verbs: `status`, `toggle`, `enable`, `disable`, `apply`.
 
-## Change the dongle
+## Settings window
 
-Edit the vendor/product IDs near the top of the per-OS source file (`VENDOR`/`PRODUCT` in `linux/dongle_display.py`, `$VID`/`$PID_` in `windows/DongleDisplay.ps1`, `VID`/`PID` in `macos/JankyKVM.swift`). Find yours with `lsusb` (Linux), Device Manager hardware IDs (Windows) or `ioreg -p IOUSB` (macOS).
+Every OS has a small GUI (tray / menu-bar icon -> **Settings…**, or `dongle-display gui` on Linux, `DongleDisplay.ps1 settings` on Windows) where you pick:
+
+- **Trigger dongle** - any attached USB device (hubs hidden). Plugged in = displays extended.
+- **Screen kept ON when the dongle is unplugged** - the other screen is switched off. Default: built-in.
+- **Automatic switching enabled** - the master toggle.
+
+Settings live in `config.json` (`~/.config/dongle-display/` on Linux, `%APPDATA%\DongleDisplay\` on Windows, `~/Library/Application Support/JankyKVM/` on macOS) and the running service applies them within a couple of seconds, no restart.
 
 ## Caveats
 
 - **Manual display changes get overridden** while the toggle is ON (e.g. disabling the external by hand while the dongle is in). Toggle it OFF for manual control.
 - **Linux** applies layouts as temporary (never rewrites `monitors.xml`) and pins external-right, primary, highest refresh at preferred resolution. Override in `~/.config/dongle-display/config.json`.
-- **Windows** uses `DisplaySwitch.exe`, so layout/refresh come from Windows' own saved display memory.
+- **Windows** uses `DisplaySwitch.exe`, so layout/refresh come from Windows' own saved display memory, and the "keep ON" choice is just built-in vs external.
+- Linux and macOS handle two monitors (built-in + one external); a third is ignored.
 - **macOS** has no public "switch display off" API; this uses a private CoreGraphics call (as `displayplacer` does) that may break in a future macOS release. It refuses to act unless the built-in panel is live, so it can't blank your only screen.
 - Windows and macOS builds have not been run on real hardware yet. Expect first-run bugs and please file them.
