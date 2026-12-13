@@ -20,6 +20,111 @@ $CfgFile = Join-Path $CfgDir 'config.json'
 New-Item -ItemType Directory -Force -Path $CfgDir | Out-Null
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
+# Win32 display helper: list monitors individually and keep just one of them on.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+public class MonInfo
+{
+    public string Output;     // \\.\DISPLAY2
+    public string MonitorId;  // MONITOR\GSM5B09\{guid}\0007 (stable key stored in config)
+    public string Name;       // driver string, often "Generic PnP Monitor"
+    public bool Attached;     // currently part of the desktop
+    public bool Primary;
+}
+
+public static class DispTool
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DISPLAY_DEVICE
+    {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public int StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DEVMODE
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+        public ushort dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+        public uint dmFields;
+        public int dmPositionX, dmPositionY;
+        public uint dmDisplayOrientation, dmDisplayFixedOutput;
+        public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+        public ushort dmLogPixels;
+        public uint dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+        public uint dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool EnumDisplayDevices(string lpDevice, uint iDevNum, ref DISPLAY_DEVICE lpDisplayDevice, uint dwFlags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool EnumDisplaySettings(string deviceName, int modeNum, ref DEVMODE devMode);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int ChangeDisplaySettingsEx(string lpszDeviceName, ref DEVMODE lpDevMode, IntPtr hwnd, uint dwflags, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int ChangeDisplaySettingsEx(string lpszDeviceName, IntPtr lpDevMode, IntPtr hwnd, uint dwflags, IntPtr lParam);
+
+    const uint CDS_UPDATEREGISTRY = 0x1, CDS_SET_PRIMARY = 0x10, CDS_NORESET = 0x10000000;
+    const uint DM_POSITION = 0x20, DM_PELSWIDTH = 0x80000, DM_PELSHEIGHT = 0x100000;
+
+    // Every output that currently has a monitor connected (attached to the desktop or not).
+    public static List<MonInfo> List()
+    {
+        var res = new List<MonInfo>();
+        for (uint i = 0; ; i++)
+        {
+            var dd = new DISPLAY_DEVICE();
+            dd.cb = Marshal.SizeOf(dd);
+            if (!EnumDisplayDevices(null, i, ref dd, 0)) break;
+            if ((dd.StateFlags & 0x8) != 0) continue;  // mirroring pseudo-driver
+            var mon = new DISPLAY_DEVICE();
+            mon.cb = Marshal.SizeOf(mon);
+            if (!EnumDisplayDevices(dd.DeviceName, 0, ref mon, 0)) continue;  // nothing plugged in
+            var m = new MonInfo();
+            m.Output = dd.DeviceName;
+            m.MonitorId = mon.DeviceID;
+            m.Name = mon.DeviceString;
+            m.Attached = (dd.StateFlags & 0x1) != 0;
+            m.Primary = (dd.StateFlags & 0x4) != 0;
+            res.Add(m);
+        }
+        return res;
+    }
+
+    // Make `keeper` the main display at (0,0) and detach every other attached output.
+    public static string KeepOnly(string keeper)
+    {
+        var all = List();
+        var dm = new DEVMODE();
+        dm.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+        if (!EnumDisplaySettings(keeper, -1, ref dm)) return "cannot read mode of " + keeper;
+        dm.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
+        dm.dmPositionX = 0; dm.dmPositionY = 0;
+        int r = ChangeDisplaySettingsEx(keeper, ref dm, IntPtr.Zero, CDS_SET_PRIMARY | CDS_UPDATEREGISTRY | CDS_NORESET, IntPtr.Zero);
+        if (r != 0) return "set primary failed (" + r + ")";
+        foreach (var m in all)
+        {
+            if (!m.Attached || m.Output == keeper) continue;
+            var off = new DEVMODE();
+            off.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+            off.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;  // 0x0 at (0,0) == detach
+            r = ChangeDisplaySettingsEx(m.Output, ref off, IntPtr.Zero, CDS_UPDATEREGISTRY | CDS_NORESET, IntPtr.Zero);
+            if (r != 0) return "detach " + m.Output + " failed (" + r + ")";
+        }
+        r = ChangeDisplaySettingsEx(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero);  // apply the batch
+        return r == 0 ? "ok" : "apply failed (" + r + ")";
+    }
+}
+'@
+
 function Get-Cfg {
     # defaults: the VXE dongle, built-in screen stays on when everything is unplugged
     $c = [ordered]@{
@@ -60,19 +165,66 @@ function Invoke-DisplaySwitch([string]$mode) {
     Start-Process -FilePath "$env:SystemRoot\System32\DisplaySwitch.exe" -ArgumentList $mode -Wait -WindowStyle Hidden
 }
 
-# Idempotent: only switches when the current shape differs from the wanted one.
-#   dongle present -> /extend
-#   dongle absent  -> /internal (keep built-in) or /external (keep external), per config
+# Connected monitors, individually, with friendly names where WMI knows them
+function Get-Monitors {
+    $friendly = @{}
+    try {
+        Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID -ErrorAction Stop | ForEach-Object {
+            $n = -join ($_.UserFriendlyName | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ })
+            $code = ($_.InstanceName -split '\\')[1]
+            if ($n -and $code -and -not $friendly.ContainsKey($code)) { $friendly[$code] = $n }
+        }
+    } catch { }
+    $list = @()
+    foreach ($m in [DispTool]::List()) {
+        $code = ($m.MonitorId -split '\\')[1]
+        $name = if ($code -and $friendly.ContainsKey($code)) { $friendly[$code] } else { $m.Name }
+        $label = "$name  ($($m.Output -replace '^\\\\\.\\', ''))"
+        if ($m.Primary) { $label += '  - main display' }
+        $list += [pscustomobject]@{ Key = $m.MonitorId; Output = $m.Output; Label = $label; Attached = $m.Attached; Primary = $m.Primary }
+    }
+    return $list
+}
+
+# Idempotent: only changes the display when the current shape differs from the wanted one.
+#   any dongle present -> extend onto every connected monitor
+#   all unplugged      -> only the monitor picked in Settings (keep_on) stays on
 function Sync-Display {
     $c = Get-Cfg
     $present = Test-Dongle
-    $n = Get-ScreenCount
-    if ($present -and $n -lt 2) { Invoke-DisplaySwitch '/extend'; return 'extended (if an external is connected)' }
-    if (-not $present -and $n -gt 1) {
-        if ($c.keep_on -eq 'external') { Invoke-DisplaySwitch '/external'; return 'external only' }
-        Invoke-DisplaySwitch '/internal'; return 'built-in only'
+    $mons = @(Get-Monitors)
+    if ($mons.Count -eq 0) { return 'none' }   # enumeration failed: never touch anything
+    $attached = @($mons | Where-Object { $_.Attached })
+
+    if ($present) {
+        if ($attached.Count -lt $mons.Count) { Invoke-DisplaySwitch '/extend'; return 'extended' }
+        return 'none'
     }
-    return 'none'
+
+    # old configs from before per-monitor selection: 'builtin' / 'external'
+    if ($c.keep_on -eq 'builtin' -or $c.keep_on -eq 'external') {
+        if ($attached.Count -gt 1) {
+            if ($c.keep_on -eq 'external') { Invoke-DisplaySwitch '/external'; return 'second screen only' }
+            Invoke-DisplaySwitch '/internal'; return 'main screen only'
+        }
+        return 'none'
+    }
+
+    $keeper = $mons | Where-Object { $_.Key -eq $c.keep_on } | Select-Object -First 1
+    if (-not $keeper) { $keeper = $mons | Where-Object { $_.Primary } | Select-Object -First 1 }  # picked monitor gone: keep the main one
+    if (-not $keeper) { $keeper = $mons[0] }
+    if (-not $keeper.Attached) {  # currently off: bring everything back first, then isolate it
+        Invoke-DisplaySwitch '/extend'; Start-Sleep -Seconds 3
+        $mons = @(Get-Monitors)
+        $keeper = $mons | Where-Object { $_.Key -eq $keeper.Key } | Select-Object -First 1
+        if (-not $keeper) { return 'none' }
+        $attached = @($mons | Where-Object { $_.Attached })
+    }
+    $others = @($attached | Where-Object { $_.Output -ne $keeper.Output })
+    if ($others.Count -eq 0) { return 'none' }
+    $r = [DispTool]::KeepOnly($keeper.Output)
+    if ($r -ne 'ok') { return "failed: $r" }
+    return "only: $($keeper.Label)"
 }
 
 # Attached USB devices (hubs and interface children excluded): vendor, product, name
@@ -92,16 +244,6 @@ function Get-UsbDevices {
         $list += [pscustomobject]@{ Vendor = $v; Product = $p; Name = [string]$name }
     }
     return $list
-}
-
-# Best-effort friendly names of the connected monitors (WMI), used only for labels
-function Get-MonitorNames {
-    try {
-        Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID -ErrorAction Stop | ForEach-Object {
-            $n = -join ($_.UserFriendlyName | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ })
-            if ($n) { $n }
-        }
-    } catch { @() }
 }
 
 function Show-Settings {
@@ -126,7 +268,7 @@ function Show-Settings {
     $lb.CheckOnClick = $true; $lb.Location = New-Object System.Drawing.Point(16, 58); $lb.Size = New-Object System.Drawing.Size(428, 120)
     $f.Controls.Add($lb)
     $rf = New-Object System.Windows.Forms.Button
-    $rf.Text = 'Rescan USB devices'; $rf.Location = New-Object System.Drawing.Point(16, 184); $rf.Size = New-Object System.Drawing.Size(140, 26)
+    $rf.Text = 'Rescan devices'; $rf.Location = New-Object System.Drawing.Point(16, 184); $rf.Size = New-Object System.Drawing.Size(140, 26)
     $f.Controls.Add($rf)
 
     $script:devs = @()
@@ -149,18 +291,26 @@ function Show-Settings {
         $now = @()
         for ($i = 0; $i -lt $script:devs.Count; $i++) { if ($lb.GetItemChecked($i)) { $now += "$($script:devs[$i].Vendor):$($script:devs[$i].Product)" } }
         & $fill $now
+        & $fillMon $(if ($mk.SelectedIndex -ge 0) { $script:mons[$mk.SelectedIndex].Key } else { $c.keep_on })
     })
 
     New-Lbl 'Screen kept ON when the dongles are unplugged' 222 $true
-    New-Lbl 'The other screen is switched off. With a dongle plugged in, both are extended.' 242 $false
-    $names = @(Get-MonitorNames)
-    $extLabel = 'External monitor'
-    if ($names.Count -gt 0) { $extLabel += ' (' + ($names -join ', ') + ')' }
+    New-Lbl 'The other monitors are switched off. With a dongle plugged in, all are extended.' 242 $false
     $mk = New-Object System.Windows.Forms.ComboBox
     $mk.DropDownStyle = 'DropDownList'; $mk.Location = New-Object System.Drawing.Point(16, 266); $mk.Size = New-Object System.Drawing.Size(428, 24)
-    [void]$mk.Items.Add('Built-in display (laptop screen)')
-    [void]$mk.Items.Add($extLabel)
-    $mk.SelectedIndex = $(if ($c.keep_on -eq 'external') { 1 } else { 0 })
+    $script:mons = @()
+    $fillMon = {
+        param($selKey)
+        $mk.Items.Clear(); $script:mons = @(Get-Monitors)
+        $idx = -1
+        for ($i = 0; $i -lt $script:mons.Count; $i++) {
+            [void]$mk.Items.Add($script:mons[$i].Label)
+            if ($script:mons[$i].Key -eq $selKey) { $idx = $i }
+        }
+        if ($idx -lt 0) { $idx = [Math]::Max(0, [array]::IndexOf(@($script:mons | ForEach-Object { $_.Primary }), $true)) }  # default: main display
+        if ($mk.Items.Count -gt 0) { $mk.SelectedIndex = $idx }
+    }
+    & $fillMon $c.keep_on
     $f.Controls.Add($mk)
 
     $cb = New-Object System.Windows.Forms.CheckBox
@@ -189,7 +339,7 @@ function Show-Settings {
         }
         if ($picked.Count -eq 0) { $st.Text = 'Tick at least one dongle.'; return }
         $c.dongles = $picked
-        Save-Cfg ([ordered]@{ dongles = $picked; keep_on = $(if ($mk.SelectedIndex -eq 1) { 'external' } else { 'builtin' }) })
+        Save-Cfg ([ordered]@{ dongles = $picked; keep_on = $(if ($mk.SelectedIndex -ge 0) { $script:mons[$mk.SelectedIndex].Key } else { $c.keep_on }) })
         Set-Enabled $cb.Checked
         $st.Text = 'Saved. The tray app applies it within a couple of seconds.'
     })
@@ -204,7 +354,8 @@ switch ($Cmd) {
         'auto-extend : ' + $(if (Test-Enabled) { 'ON' } else { 'OFF' })
         'dongles      : ' + (($c.dongles | ForEach-Object { "$($_.vendor):$($_.product) ($($_.name))" }) -join ', ') + ' -> ' + $(if (Test-Dongle) { 'PRESENT' } else { 'absent' })
         "keep on when unplugged: $($c.keep_on)"
-        'active screens: ' + (Get-ScreenCount)
+        'monitors     :'
+        Get-Monitors | ForEach-Object { '  ' + $(if ($_.Attached) { '[on] ' } else { '[off]' }) + ' ' + $_.Label + $(if ($_.Key -eq $c.keep_on) { '   <- kept on when unplugged' }) }
         return
     }
     'enable' { Set-Enabled $true; 'enabled (the running tray app picks it up within ~2s)'; return }

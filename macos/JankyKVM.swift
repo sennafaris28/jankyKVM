@@ -195,7 +195,8 @@ func displayUUID(_ id: CGDirectDisplayID) -> String {
 }
 
 func resolveKeeper(_ key: String, pool: Set<CGDirectDisplayID>) -> CGDirectDisplayID? {
-    let builtin = pool.first { CGDisplayIsBuiltin($0) != 0 }
+    let main = CGMainDisplayID()
+    let builtin = pool.first { CGDisplayIsBuiltin($0) != 0 } ?? (pool.contains(main) ? main : pool.sorted().first)  // desktop Mac: main display
     if key == "builtin" { return builtin }
     return pool.first { displayUUID($0) == key } ?? builtin
 }

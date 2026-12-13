@@ -99,7 +99,9 @@ def pick_mode(mon):
 
 def split(monitors):
     builtin = next((m for m in monitors if m[2].get("is-builtin")), None)
-    external = next((m for m in monitors if not m[2].get("is-builtin")), None)
+    if builtin is None and monitors:  # desktop PC: no laptop panel, so the first monitor plays that role
+        builtin = monitors[0]
+    external = next((m for m in monitors if m is not builtin), None)
     return builtin, external
 
 

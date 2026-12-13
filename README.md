@@ -42,7 +42,7 @@ Settings live in `config.json` (`~/.config/dongle-display/` on Linux, `%APPDATA%
 
 - **Manual display changes get overridden** while the toggle is ON (e.g. disabling the external by hand while the dongle is in). Toggle it OFF for manual control.
 - **Linux** applies layouts as temporary (never rewrites `monitors.xml`) and pins external-right, primary, highest refresh at preferred resolution. Override in `~/.config/dongle-display/config.json`.
-- **Windows** uses `DisplaySwitch.exe`, so layout/refresh come from Windows' own saved display memory, and the "keep ON" choice is just built-in vs external.
+- **Windows** extends with `DisplaySwitch.exe /extend` (layout/refresh come from Windows' saved display memory), but isolates the "kept ON" monitor with the Win32 display API (`ChangeDisplaySettingsEx`): it makes that monitor the main display and detaches the others. Every connected monitor is listed individually, so this works on desktop PCs with no built-in panel.
 - Linux and macOS handle two monitors (built-in + one external); a third is ignored.
 - **macOS** has no public "switch display off" API; this uses a private CoreGraphics call (as `displayplacer` does) that may break in a future macOS release. When unplugging it turns the kept screen on first and only then switches the others off, so it can't blank everything.
 - Windows and macOS builds have not been run on real hardware yet. Expect first-run bugs and please file them.
