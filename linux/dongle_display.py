@@ -5,8 +5,9 @@ Dongle present  + external monitor connected -> built-in + external (extended)
 Dongle absent                                -> built-in only (external disabled)
 Toggle OFF (tray icon / CLI)                 -> hands-off, display is left alone
 
-GNOME/Mutter on Wayland. No third-party deps (PyGObject only).
-Tray icon is a StatusNotifierItem (works with the ubuntu-appindicators extension).
+Display backends (auto-detected): GNOME/Mutter (D-Bus) and KDE Plasma/KWin (kscreen-doctor, Wayland or X11).
+No third-party deps (PyGObject only). The tray icon is a StatusNotifierItem (Plasma has it natively;
+GNOME needs the ubuntu-appindicators extension).
 """
 import glob
 import json
@@ -148,9 +149,8 @@ def apply_config(bus, serial, logicals):
     bus.call_sync(*MUTTER[:2], MUTTER[2], "ApplyMonitorsConfig", params, None, Gio.DBusCallFlags.NONE, 10000, None)
 
 
-def reconcile(bus, cfg, force_want=None):
-    """Make the display match the dongle state. Idempotent. Returns a status dict."""
-    present = dongle_present(cfg) if force_want is None else (force_want == "extend")
+def reconcile_mutter(bus, cfg, present):
+    """GNOME backend: make the display match the dongle state. Idempotent. Returns a status dict."""
     serial, monitors, logicals = mutter_state(bus)
     builtin, external = split(monitors)
     st = {"dongle": present, "external_connected": external is not None, "action": "none"}
@@ -170,6 +170,134 @@ def reconcile(bus, cfg, force_want=None):
         apply_config(bus, serial, build_solo(cfg, keeper))
         st["action"] = f"only {keeper[0][0]}"
     return st
+
+
+# ---------------------------------------------------------------- KWin (KDE) ----
+def kscreen_outputs():
+    r = subprocess.run(["kscreen-doctor", "-j"], capture_output=True, text=True, timeout=15)
+    if r.returncode != 0:
+        raise RuntimeError("kscreen-doctor failed: " + (r.stderr.strip() or r.stdout.strip()))
+    return json.loads(r.stdout)["outputs"]
+
+
+def kw_is_builtin(o):
+    return o.get("type") == 7 or o["name"].startswith(("eDP", "LVDS", "DSI"))  # 7 = KScreen "Panel"
+
+
+def kw_best_mode(o):
+    """Preferred resolution, highest refresh rate at that resolution."""
+    modes = o["modes"]
+    pref_ids = {(p["id"] if isinstance(p, dict) else p) for p in (o.get("preferredModes") or [])}
+    pref = next((m for m in modes if m["id"] in pref_ids), modes[0])
+    same = [m for m in modes if m["size"] == pref["size"]]
+    return max(same, key=lambda m: m["refreshRate"])
+
+
+def kw_logical(o, mode):
+    sc = o.get("scale") or 1
+    return int(mode["size"]["width"] / sc), int(mode["size"]["height"] / sc)
+
+
+def kw_split(outs):
+    builtin = next((o for o in outs if kw_is_builtin(o)), None) or (outs[0] if outs else None)
+    external = next((o for o in outs if o is not builtin), None)
+    return builtin, external
+
+
+def kw_apply(args):
+    r = subprocess.run(["kscreen-doctor", *args], capture_output=True, text=True, timeout=20)
+    if r.returncode != 0:
+        raise RuntimeError("kscreen-doctor apply failed: " + (r.stderr.strip() or r.stdout.strip()))
+
+
+def reconcile_kwin(cfg, present):
+    """KDE backend (kscreen-doctor). Same behaviour as the GNOME one."""
+    outs = [o for o in kscreen_outputs() if o.get("connected")]
+    builtin, external = kw_split(outs)
+    st = {"dongle": present, "external_connected": external is not None, "action": "none"}
+    if builtin is None:
+        st["action"] = "no-builtin-found"
+        return st
+    active = {o["name"] for o in outs if o.get("enabled")}
+    want_ext = present and external is not None
+    keeper = builtin
+    want = cfg.get("keep_on", "builtin")
+    if want != "builtin":
+        keeper = next((o for o in outs if o["name"] == want), builtin)
+    want_active = {builtin["name"], external["name"]} if want_ext else {keeper["name"]}
+    if want_active == active:
+        return st
+    args = []
+    if want_ext:
+        bm, em = kw_best_mode(builtin), kw_best_mode(external)
+        bw, bh = kw_logical(builtin, bm)
+        ew, eh = kw_logical(external, em)
+        lay = cfg["layout"]
+        if lay == "left":
+            bx, by, ex, ey = ew, 0, 0, 0
+        elif lay == "above":
+            bx, by, ex, ey = 0, eh, 0, 0
+        elif lay == "below":
+            bx, by, ex, ey = 0, 0, 0, bh
+        else:  # right
+            bx, by, ex, ey = 0, 0, bw, 0
+        ext_primary = cfg["external_is_primary"]
+        for o, m, x, y, prio in ((builtin, bm, bx, by, 2 if ext_primary else 1),
+                                 (external, em, ex, ey, 1 if ext_primary else 2)):
+            n = o["name"]
+            args += [f"output.{n}.enable", f"output.{n}.mode.{m['id']}", f"output.{n}.position.{x},{y}", f"output.{n}.priority.{prio}"]
+        st["action"] = "extended"
+    else:
+        km = kw_best_mode(keeper)
+        n = keeper["name"]
+        args += [f"output.{n}.enable", f"output.{n}.mode.{km['id']}", f"output.{n}.position.0,0", f"output.{n}.priority.1"]
+        args += [f"output.{o['name']}.disable" for o in outs if o["name"] != n]
+        st["action"] = f"only {n}"
+    kw_apply(args)  # one atomic call
+    return st
+
+
+def list_monitors_kwin():
+    out = []
+    for o in kscreen_outputs():
+        if not o.get("connected"):
+            continue
+        b = kw_is_builtin(o)
+        sz = o["size"]
+        out.append(("builtin" if b else o["name"], f"{o['name']}{' (built-in)' if b else ''} — {sz['width']}x{sz['height']}"))
+    return out
+
+
+# ------------------------------------------------------- backend dispatch ----
+def backend(bus):
+    try:
+        r = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
+                          GLib.Variant("(s)", (MUTTER[0],)), GLib.VariantType("(b)"), Gio.DBusCallFlags.NONE, 2000, None)
+        if r.unpack()[0]:
+            return "mutter"
+    except GLib.Error:
+        pass
+    if shutil.which("kscreen-doctor"):
+        return "kwin"
+    raise RuntimeError("no supported display backend (need GNOME/Mutter or KDE with kscreen-doctor)")
+
+
+def reconcile(bus, cfg, force_want=None):
+    """Make the display match the dongle state. Idempotent. Returns a status dict."""
+    present = dongle_present(cfg) if force_want is None else (force_want == "extend")
+    if backend(bus) == "kwin":
+        return reconcile_kwin(cfg, present)
+    return reconcile_mutter(bus, cfg, present)
+
+
+def display_status(bus):
+    """(backend, connected outputs, active outputs)"""
+    be = backend(bus)
+    if be == "kwin":
+        outs = [o for o in kscreen_outputs() if o.get("connected")]
+        return be, [o["name"] for o in outs], [o["name"] for o in outs if o.get("enabled")]
+    _s, mons, lms = mutter_state(bus)
+    return be, [m[0][0] for m in mons], [m[0] for lm in lms for m in lm[5]]
 
 
 # ------------------------------------------------- device / monitor lists ----
@@ -195,6 +323,8 @@ def list_usb_devices():
 
 def list_monitors(bus):
     """[(key, label)] of connected monitors. key is 'builtin' for the laptop panel, else the connector."""
+    if backend(bus) == "kwin":
+        return list_monitors_kwin()
     _s, monitors, _l = mutter_state(bus)
     out = []
     for m in monitors:
@@ -612,9 +742,10 @@ def cli(argv):
               "->", "PRESENT" if dongle_present(cfg) else "absent")
         print("keep on when unplugged:", cfg["keep_on"])
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-        _s, mons, lms = mutter_state(bus)
-        print("connected monitors:", [m[0][0] for m in mons])
-        print("active outputs:", [m[0] for lm in lms for m in lm[5]])
+        be, connected, active = display_status(bus)
+        print("backend:", be)
+        print("connected monitors:", connected)
+        print("active outputs:", active)
     elif cmd in ("gui", "settings"):
         run_gui()
     elif cmd in ("enable", "on"):
