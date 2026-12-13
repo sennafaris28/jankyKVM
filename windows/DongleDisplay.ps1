@@ -143,11 +143,45 @@ public static class DispTool
         return a2 == 0 ? "ok" : "apply failed (" + a2 + ")";
     }
 
+    // --- exact topology capture/restore (CCD API): what Windows itself uses to remember layouts ---
+    [DllImport("user32.dll")]
+    static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPath, out uint numMode);
+    [DllImport("user32.dll")]
+    static extern int QueryDisplayConfig(uint flags, ref uint numPath, byte[] paths, ref uint numMode, byte[] modes, IntPtr topologyId);
+    [DllImport("user32.dll")]
+    static extern int SetDisplayConfig(uint numPath, byte[] paths, uint numMode, byte[] modes, uint flags);
+    const int PATH_SIZE = 72, MODE_SIZE = 64;  // sizeof(DISPLAYCONFIG_PATH_INFO / _MODE_INFO)
+
+    public static string LastTopology = "";
+
+    public static string CaptureTopology()
+    {
+        uint np, nm;
+        if (GetDisplayConfigBufferSizes(0x2, out np, out nm) != 0) return "";  // QDC_ONLY_ACTIVE_PATHS
+        var paths = new byte[np * PATH_SIZE];
+        var modes = new byte[nm * MODE_SIZE];
+        if (QueryDisplayConfig(0x2, ref np, paths, ref nm, modes, IntPtr.Zero) != 0) return "";
+        return np + ":" + nm + ":" + Convert.ToBase64String(paths, 0, (int)np * PATH_SIZE) + ":" + Convert.ToBase64String(modes, 0, (int)nm * MODE_SIZE);
+    }
+
+    public static string ApplyTopology(string s)
+    {
+        var p = s.Split(':');
+        if (p.Length != 4) return "bad topology data";
+        uint np = uint.Parse(p[0]), nm = uint.Parse(p[1]);
+        var paths = Convert.FromBase64String(p[2]);
+        var modes = Convert.FromBase64String(p[3]);
+        // SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_ALLOW_CHANGES
+        int r = SetDisplayConfig(np, paths, nm, modes, 0x80 | 0x20 | 0x200 | 0x400);
+        return r == 0 ? "ok" : "SetDisplayConfig failed (" + r + ")";
+    }
+
     // Make `keeper` the main display at (0,0) and detach every other attached output.
     public static string KeepOnly(string keeper)
     {
         var all = List();
         LastSnapshot = Snap(all);
+        LastTopology = CaptureTopology();
         var dm = new DEVMODE();
         dm.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
         if (!EnumDisplaySettings(keeper, -1, ref dm)) return "cannot read mode of " + keeper;
@@ -212,14 +246,15 @@ function Invoke-DisplaySwitch([string]$mode) {
 
 # Connected monitors, individually, with friendly names where WMI knows them
 function Get-Monitors {
+    param([switch]$NoNames)   # skip the slow WMI name lookup when only Attached/Primary matter
     $friendly = @{}
-    try {
+    if (-not $NoNames) { try {
         Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID -ErrorAction Stop | ForEach-Object {
             $n = -join ($_.UserFriendlyName | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ })
             $code = ($_.InstanceName -split '\\')[1]
             if ($n -and $code -and -not $friendly.ContainsKey($code)) { $friendly[$code] = $n }
         }
-    } catch { }
+    } catch { } }
     $list = @()
     foreach ($m in [DispTool]::List()) {
         $code = ($m.MonitorId -split '\\')[1]
@@ -233,21 +268,46 @@ function Get-Monitors {
 
 $SnapFile = Join-Path $CfgDir 'layout.snap'   # layout saved right before a monitor was switched off
 
+function Write-Log([string]$msg) {
+    try {
+        $log = Join-Path $CfgDir 'log.txt'
+        if ((Test-Path $log) -and (Get-Item $log).Length -gt 200KB) { Remove-Item $log -ErrorAction SilentlyContinue }
+        Add-Content -Path $log -Value ("{0}  {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg)
+    } catch { }
+}
+
 # Bring every monitor back. A detached monitor can vanish from the enumeration, so do NOT rely on
-# "attached < connected": use the saved layout if we have one, else fall back to /extend.
+# "attached < connected": use the saved layout if we have one (exact topology first, then per-output
+# modes), else fall back to /extend.
 function Invoke-Extend([int]$attachedCount, [int]$connectedCount, [switch]$Force) {
     if (Test-Path $SnapFile) {
-        $r = [DispTool]::Restore((Get-Content $SnapFile -Raw).Trim())
+        $lines = @(Get-Content $SnapFile)
+        $dev = if ($lines.Count -gt 0) { $lines[0] } else { '' }
+        $ccd = if ($lines.Count -gt 1) { $lines[1] } else { '' }
         Remove-Item $SnapFile -ErrorAction SilentlyContinue
-        if ($r -eq 'ok') { return 'extended (layout restored)' }
+        $how = ''
+        if ($ccd) {
+            $r = [DispTool]::ApplyTopology($ccd)
+            Write-Log "restore via topology: $r"
+            if ($r -eq 'ok') { return 'extended (layout restored)' }
+            $how = "topology: $r; "
+        }
+        if ($dev) {
+            $r = [DispTool]::Restore($dev)
+            Write-Log "restore via per-output modes: $r"
+            if ($r -eq 'ok') { return 'extended (layout restored)' }
+            $how += "modes: $r; "
+        }
         Invoke-DisplaySwitch '/extend'
-        return "extended via /extend (layout restore failed: $r)"
+        Write-Log "restore failed ($how) -> /extend"
+        return "extended via /extend ($how)"
     }
     # no snapshot (e.g. isolated by an older version): /extend if a monitor looks missing, but not more than every 30s
     if ($Force -or $attachedCount -lt $connectedCount -or $attachedCount -le 1) {
         if (-not $Force -and $script:lastExtend -and ((Get-Date) - $script:lastExtend).TotalSeconds -lt 30) { return 'none' }
         $script:lastExtend = Get-Date
         Invoke-DisplaySwitch '/extend'
+        Write-Log 'no snapshot -> /extend'
         return 'extended'
     }
     return 'none'
@@ -259,7 +319,7 @@ function Invoke-Extend([int]$attachedCount, [int]$connectedCount, [switch]$Force
 function Sync-Display {
     $c = Get-Cfg
     $present = Test-Dongle
-    $mons = @(Get-Monitors)
+    $mons = @(Get-Monitors -NoNames)
     if ($mons.Count -eq 0) { return 'none' }   # enumeration failed: never touch anything
     $attached = @($mons | Where-Object { $_.Attached })
 
@@ -279,7 +339,7 @@ function Sync-Display {
     if (-not $keeper) { $keeper = $mons[0] }
     if (-not $keeper.Attached) {  # currently off: bring everything back first, then isolate it
         Invoke-DisplaySwitch '/extend'; Start-Sleep -Seconds 3
-        $mons = @(Get-Monitors)
+        $mons = @(Get-Monitors -NoNames)
         $keeper = $mons | Where-Object { $_.Key -eq $keeper.Key } | Select-Object -First 1
         if (-not $keeper) { return 'none' }
         $attached = @($mons | Where-Object { $_.Attached })
@@ -288,7 +348,10 @@ function Sync-Display {
     if ($others.Count -eq 0) { return 'none' }
     $r = [DispTool]::KeepOnly($keeper.Output)
     if ($r -ne 'ok') { return "failed: $r" }
-    if (-not (Test-Path $SnapFile) -and [DispTool]::LastSnapshot) { [DispTool]::LastSnapshot | Set-Content -Path $SnapFile -Encoding ASCII }
+    if (-not (Test-Path $SnapFile) -and [DispTool]::LastSnapshot) {
+        @([DispTool]::LastSnapshot, [DispTool]::LastTopology) | Set-Content -Path $SnapFile -Encoding ASCII
+        Write-Log "isolated $($keeper.Output); saved layout: $([DispTool]::LastSnapshot)"
+    }
     return "only: $($keeper.Label)"
 }
 
@@ -296,7 +359,7 @@ function Sync-Display {
 function Get-UsbDevices {
     $seen = @{}
     $list = @()
-    foreach ($d in (Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue)) {
+    foreach ($d in (Get-PnpDevice -PresentOnly -Class USB -ErrorAction SilentlyContinue)) {
         if ($d.InstanceId -notmatch '^USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})\\') { continue }
         $v = $Matches[1]; $p = $Matches[2]
         if ($seen.ContainsKey("$v$p")) { continue }
@@ -336,46 +399,10 @@ function Show-Settings {
     $rf.Text = 'Rescan devices'; $rf.Location = New-Object System.Drawing.Point(16, 184); $rf.Size = New-Object System.Drawing.Size(140, 26)
     $f.Controls.Add($rf)
 
-    $script:devs = @()
-    $fill = {
-        param($checked)   # array of "VID:PID" strings that should be ticked
-        $lb.Items.Clear(); $script:devs = @(Get-UsbDevices)
-        foreach ($d in $c.dongles) {
-            if (-not ($script:devs | Where-Object { $_.Vendor -eq $d.vendor -and $_.Product -eq $d.product })) {
-                $script:devs += [pscustomobject]@{ Vendor = $d.vendor; Product = $d.product; Name = "$($d.name) (not connected)" }
-            }
-        }
-        for ($i = 0; $i -lt $script:devs.Count; $i++) {
-            $d = $script:devs[$i]
-            $idx = $lb.Items.Add("$($d.Name)  [$($d.Vendor):$($d.Product)]")
-            $lb.SetItemChecked($idx, ($checked -contains "$($d.Vendor):$($d.Product)"))
-        }
-    }
-    & $fill @($c.dongles | ForEach-Object { "$($_.vendor):$($_.product)" })
-    $rf.Add_Click({
-        $now = @()
-        for ($i = 0; $i -lt $script:devs.Count; $i++) { if ($lb.GetItemChecked($i)) { $now += "$($script:devs[$i].Vendor):$($script:devs[$i].Product)" } }
-        & $fill $now
-        & $fillMon $(if ($mk.SelectedIndex -ge 0) { $script:mons[$mk.SelectedIndex].Key } else { $c.keep_on })
-    })
-
     New-Lbl 'Screen kept ON when the dongles are unplugged' 222 $true
     New-Lbl 'The other monitors are switched off. With a dongle plugged in, all are extended.' 242 $false
     $mk = New-Object System.Windows.Forms.ComboBox
     $mk.DropDownStyle = 'DropDownList'; $mk.Location = New-Object System.Drawing.Point(16, 266); $mk.Size = New-Object System.Drawing.Size(428, 24)
-    $script:mons = @()
-    $fillMon = {
-        param($selKey)
-        $mk.Items.Clear(); $script:mons = @(Get-Monitors)
-        $idx = -1
-        for ($i = 0; $i -lt $script:mons.Count; $i++) {
-            [void]$mk.Items.Add($script:mons[$i].Label)
-            if ($script:mons[$i].Key -eq $selKey) { $idx = $i }
-        }
-        if ($idx -lt 0) { $idx = [Math]::Max(0, [array]::IndexOf(@($script:mons | ForEach-Object { $_.Primary }), $true)) }  # default: main display
-        if ($mk.Items.Count -gt 0) { $mk.SelectedIndex = $idx }
-    }
-    & $fillMon $c.keep_on
     $f.Controls.Add($mk)
 
     $cb = New-Object System.Windows.Forms.CheckBox
@@ -394,6 +421,63 @@ function Show-Settings {
     $f.Controls.Add($save); $f.Controls.Add($close)
     $f.AcceptButton = $save; $f.CancelButton = $close
     $close.Add_Click({ $f.Close() })
+
+    $script:devs = @(); $script:mons = @()
+    $script:scanning = $false
+    $script:pendChecked = @($c.dongles | ForEach-Object { "$($_.vendor):$($_.product)" })
+    $script:pendKey = $c.keep_on
+
+    # Fill both lists from a finished scan
+    $populate = {
+        param($data)
+        $lb.Items.Clear(); $script:devs = @($data.usb)
+        foreach ($d in $c.dongles) {   # configured but unplugged: keep it visible
+            if (-not ($script:devs | Where-Object { $_.Vendor -eq $d.vendor -and $_.Product -eq $d.product })) {
+                $script:devs += [pscustomobject]@{ Vendor = $d.vendor; Product = $d.product; Name = "$($d.name) (not connected)" }
+            }
+        }
+        for ($i = 0; $i -lt $script:devs.Count; $i++) {
+            $d = $script:devs[$i]
+            $idx = $lb.Items.Add("$($d.Name)  [$($d.Vendor):$($d.Product)]")
+            $lb.SetItemChecked($idx, ($script:pendChecked -contains "$($d.Vendor):$($d.Product)"))
+        }
+        $mk.Items.Clear(); $script:mons = @($data.mons)
+        $sel = -1
+        for ($i = 0; $i -lt $script:mons.Count; $i++) {
+            [void]$mk.Items.Add($script:mons[$i].Label)
+            if ($script:mons[$i].Key -eq $script:pendKey) { $sel = $i }
+        }
+        if ($sel -lt 0) { for ($i = 0; $i -lt $script:mons.Count; $i++) { if ($script:mons[$i].Primary) { $sel = $i } } }  # default: main display
+        if ($mk.Items.Count -gt 0) { $mk.SelectedIndex = [Math]::Max(0, $sel) }
+    }
+
+    # The scans (PnP + WMI) take seconds: run them in a background runspace so the window opens instantly.
+    $scanTimer = New-Object System.Windows.Forms.Timer
+    $scanTimer.Interval = 150
+    $scanTimer.Add_Tick({
+        if (-not $script:h.IsCompleted) { return }
+        $scanTimer.Stop()
+        try { $res = @($script:ps.EndInvoke($script:h)); & $populate $res[0]; $st.Text = '' }
+        catch { $st.Text = "Scan failed: $($_.Exception.Message)" }
+        $script:ps.Dispose(); $script:scanning = $false; $rf.Enabled = $true; $save.Enabled = $true
+    })
+    $startScan = {
+        if ($script:scanning) { return }
+        $script:scanning = $true; $rf.Enabled = $false; $save.Enabled = $false; $st.Text = 'Scanning devices and monitors...'
+        $defs = "function Get-UsbDevices {`n$((Get-Item function:Get-UsbDevices).Definition)`n}`nfunction Get-Monitors {`n$((Get-Item function:Get-Monitors).Definition)`n}`n"
+        $script:ps = [powershell]::Create()
+        [void]$script:ps.AddScript($defs + '@{ usb = @(Get-UsbDevices); mons = @(Get-Monitors) }')
+        $script:h = $script:ps.BeginInvoke()
+        $scanTimer.Start()
+    }
+    $rf.Add_Click({
+        $now = @()
+        for ($i = 0; $i -lt $script:devs.Count; $i++) { if ($lb.GetItemChecked($i)) { $now += "$($script:devs[$i].Vendor):$($script:devs[$i].Product)" } }
+        if ($now.Count -gt 0) { $script:pendChecked = $now }
+        if ($mk.SelectedIndex -ge 0 -and $mk.SelectedIndex -lt $script:mons.Count) { $script:pendKey = $script:mons[$mk.SelectedIndex].Key }
+        & $startScan
+    })
+
     $save.Add_Click({
         $picked = @()
         for ($i = 0; $i -lt $script:devs.Count; $i++) {
@@ -403,12 +487,16 @@ function Show-Settings {
             }
         }
         if ($picked.Count -eq 0) { $st.Text = 'Tick at least one dongle.'; return }
+        $keep = if ($mk.SelectedIndex -ge 0 -and $mk.SelectedIndex -lt $script:mons.Count) { $script:mons[$mk.SelectedIndex].Key } else { $c.keep_on }
         $c.dongles = $picked
-        Save-Cfg ([ordered]@{ dongles = $picked; keep_on = $(if ($mk.SelectedIndex -ge 0) { $script:mons[$mk.SelectedIndex].Key } else { $c.keep_on }) })
+        Save-Cfg ([ordered]@{ dongles = $picked; keep_on = $keep })
         Set-Enabled $cb.Checked
         $st.Text = 'Saved. The tray app applies it within a couple of seconds.'
     })
+
+    $f.Add_Shown({ & $startScan })   # window is already on screen when the scan starts
     [void]$f.ShowDialog()
+    $scanTimer.Stop()
 }
 
 # ---- CLI modes (no tray) ----------------------------------------------------
@@ -494,6 +582,7 @@ function Invoke-Reconcile {
     if (-not (Test-Enabled)) { $miInfo.Text = 'paused'; return }
     try {
         $r = Sync-Display
+        if ($r -ne 'none') { Write-Log "sync: $r" }
         $miInfo.Text = "dongle: $(if (Test-Dongle) {'yes'} else {'no'}) | screens: $(Get-ScreenCount)"
         if ($r -ne 'none') {
             $tray.BalloonTipTitle = 'Dongle display'; $tray.BalloonTipText = $r; $tray.ShowBalloonTip(2000)
