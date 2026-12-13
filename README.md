@@ -1,0 +1,41 @@
+# jankyKVM
+
+A janky-but-works "KVM" for people who share one USB dongle between machines.
+When a specific USB dongle (default: **Compx VXE NordicMouse 1K Dongle, `3554:f58a`**) is plugged into this computer, the external monitor is **extended**. Unplug it and the display falls back to **built-in only**. A tray / menu-bar toggle pauses the whole thing.
+
+| Folder | OS | How it works | Status |
+|---|---|---|---|
+| [`linux/`](linux) | GNOME on Wayland (Mutter) | Python + PyGObject, `udevadm monitor`, Mutter D-Bus `ApplyMonitorsConfig`, StatusNotifierItem tray icon, systemd user service | **tested** on Ubuntu / GNOME 50 |
+| [`windows/`](windows) | Windows 10/11 | PowerShell 5.1 + WinForms tray, `WM_DEVICECHANGE`, `DisplaySwitch.exe /extend` / `/internal`, Startup shortcut | **untested** |
+| [`macos/`](macos) | macOS 12+ | single Swift file, IOKit USB notifications, private `CGSConfigureDisplayEnabled`, menu-bar item, LaunchAgent | **untested** |
+
+No third-party dependencies on any OS, and no admin/root needed.
+
+## Install
+
+```bash
+# Linux
+./linux/install.sh
+
+# macOS (needs Xcode Command Line Tools: xcode-select --install)
+./macos/install.sh
+```
+
+```powershell
+# Windows
+powershell -ExecutionPolicy Bypass -File .\windows\install.ps1
+```
+
+Each install gives you a CLI with the same verbs: `status`, `toggle`, `enable`, `disable`, `apply`.
+
+## Change the dongle
+
+Edit the vendor/product IDs near the top of the per-OS source file (`VENDOR`/`PRODUCT` in `linux/dongle_display.py`, `$VID`/`$PID_` in `windows/DongleDisplay.ps1`, `VID`/`PID` in `macos/JankyKVM.swift`). Find yours with `lsusb` (Linux), Device Manager hardware IDs (Windows) or `ioreg -p IOUSB` (macOS).
+
+## Caveats
+
+- **Manual display changes get overridden** while the toggle is ON (e.g. disabling the external by hand while the dongle is in). Toggle it OFF for manual control.
+- **Linux** applies layouts as temporary (never rewrites `monitors.xml`) and pins external-right, primary, highest refresh at preferred resolution. Override in `~/.config/dongle-display/config.json`.
+- **Windows** uses `DisplaySwitch.exe`, so layout/refresh come from Windows' own saved display memory.
+- **macOS** has no public "switch display off" API; this uses a private CoreGraphics call (as `displayplacer` does) that may break in a future macOS release. It refuses to act unless the built-in panel is live, so it can't blank your only screen.
+- Windows and macOS builds have not been run on real hardware yet. Expect first-run bugs and please file them.
