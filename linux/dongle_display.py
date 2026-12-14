@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 import gi
 
@@ -522,6 +523,44 @@ MENU_XML = """
 </node>"""
 
 
+# ------------------------------------------------- resume / lock safety ----
+RESUME_HOLD_S = 20  # after waking from suspend, leave the displays alone this long
+LOCK_RETRY_MS = 5000
+
+
+def screen_locked(bus):
+    """True while the session's lock screen is up. Never reconfigure displays under it: the KDE/GNOME
+    lock screens rebuild their windows on every output change, which can eat keyboard focus/typed text."""
+    for dest, path, iface in (("org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver"),  # KDE
+                              ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver")):  # GNOME
+        try:
+            r = bus.call_sync(dest, path, iface, "GetActive", None, GLib.VariantType("(b)"),
+                              Gio.DBusCallFlags.NONE, 1500, None)
+            return bool(r.unpack()[0])
+        except GLib.Error:
+            continue
+    try:  # fallback: logind's LockedHint on the current session
+        sysbus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        r = sysbus.call_sync("org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
+                             "org.freedesktop.DBus.Properties", "Get",
+                             GLib.Variant("(ss)", ("org.freedesktop.login1.Session", "LockedHint")),
+                             GLib.VariantType("(v)"), Gio.DBusCallFlags.NONE, 1500, None)
+        return bool(r.unpack()[0])
+    except GLib.Error:
+        return False
+
+
+def defer_ms(now, hold_until, sleeping, locked):
+    """How long to postpone a reconcile (ms), or 0 to go ahead."""
+    if sleeping:
+        return 5000
+    if now < hold_until:
+        return int((hold_until - now) * 1000) + 500
+    if locked:
+        return LOCK_RETRY_MS
+    return 0
+
+
 class Daemon:
     def __init__(self):
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -530,12 +569,15 @@ class Daemon:
         self.last = {"dongle": None, "external_connected": None, "action": "none"}
         self.rev = 1
         self.pending = None
+        self.sleeping = False
+        self.hold_until = 0.0
         self.applying = False
         self.udev = None
         self._build_tray()
         self._watch_flag()
         self._watch_udev()
         self._watch_mutter()
+        self._watch_sleep()
         self.schedule(200)
 
     # ---- reconcile plumbing
@@ -544,15 +586,40 @@ class Daemon:
             GLib.source_remove(self.pending)
         self.pending = GLib.timeout_add(ms, self._run)
 
+    def _watch_sleep(self):
+        """Hold off while suspending and for a while after resume (USB devices re-enumerate, outputs flap)."""
+        try:
+            self.sysbus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+            self.sysbus.signal_subscribe("org.freedesktop.login1", "org.freedesktop.login1.Manager", "PrepareForSleep",
+                                         "/org/freedesktop/login1", None, Gio.DBusSignalFlags.NONE, self._on_sleep)
+        except GLib.Error as e:
+            log("cannot watch logind sleep signal:", e)
+
+    def _on_sleep(self, conn, sender, path, iface, signal, params):
+        going = params.unpack()[0]
+        if going:
+            self.sleeping = True
+            log("suspending: display changes paused")
+        else:
+            self.sleeping = False
+            self.hold_until = time.monotonic() + RESUME_HOLD_S
+            log(f"resumed: no display changes for {RESUME_HOLD_S}s and not while the screen is locked")
+            self.schedule(RESUME_HOLD_S * 1000 + 500)
+
     def _run(self):
         self.pending = None
         self.cfg = load_cfg()
         if is_enabled():
+            wait = defer_ms(time.monotonic(), self.hold_until, self.sleeping, screen_locked(self.bus))
+            if wait:
+                log(f"deferring display sync {wait / 1000:.1f}s (resume settling or screen locked)")
+                self.schedule(wait)
+                return False
             self.applying = True
             try:
                 st = reconcile(self.bus, self.cfg)
                 self.last = st
-                if st["action"] in ("extended", "built-in only"):
+                if st["action"] != "none":
                     log("applied:", st)
                     self._notify("Display: " + st["action"])
             except Exception as e:
