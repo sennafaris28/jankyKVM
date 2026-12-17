@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use dswitch_core::usb::{UsbDevice, UsbEvent};
+use jankykvm_core::usb::{UsbDevice, UsbEvent};
 
 use crate::{UsbError, UsbWatcher};
 

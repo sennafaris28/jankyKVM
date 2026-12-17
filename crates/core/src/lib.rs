@@ -1,7 +1,7 @@
-//! Domain types and pure logic for dswitch.
+//! Domain types and pure logic for jankykvm.
 //!
-//! No USB or display OS calls happen here; OS-specific crates (`dswitch-usb`,
-//! `dswitch-display`) convert native data into these types. The only I/O is
+//! No USB or display OS calls happen here; OS-specific crates (`jankykvm-usb`,
+//! `jankykvm-display`) convert native data into these types. The only I/O is
 //! reading/writing the config file.
 
 pub mod config;

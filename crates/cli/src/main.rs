@@ -1,4 +1,4 @@
-//! `dswitch` command-line front end: `usb`, `display`, `config`, `run`,
+//! `jankykvm` command-line front end: `usb`, `display`, `config`, `run`,
 //! `stats`, `reload`, `doctor`, `gui`, `service`.
 
 mod config_cmd;
@@ -12,14 +12,14 @@ use std::process::ExitCode;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
-use dswitch_core::usb::{UsbDevice, UsbEvent, sanitize_for_terminal};
-use dswitch_usb::{NusbWatcher, UsbWatcher};
+use jankykvm_core::usb::{UsbDevice, UsbEvent, sanitize_for_terminal};
+use jankykvm_usb::{NusbWatcher, UsbWatcher};
 use serde_json::{Value, json};
 
 #[derive(Parser)]
-#[command(name = "dswitch", version, about = "USB-triggered display switcher")]
+#[command(name = "jankykvm", version, about = "USB-triggered display switcher")]
 struct Cli {
-    /// Config file (default: per-user config dir, see `dswitch config path`)
+    /// Config file (default: per-user config dir, see `jankykvm config path`)
     #[arg(long, global = true, value_name = "PATH")]
     config: Option<std::path::PathBuf>,
     #[command(subcommand)]
@@ -49,7 +49,7 @@ enum Cmd {
     Reload,
     /// Check USB, display backend, config, daemon and autostart (read-only)
     Doctor,
-    /// Open the settings window (`dswitch-gui`, next to this binary)
+    /// Open the settings window (`jankykvm-gui`, next to this binary)
     Gui,
     /// Per-user autostart for the daemon and tray icon
     #[command(subcommand)]
@@ -85,9 +85,9 @@ enum ConfigCmd {
     Path,
     /// Write a starter config from the displays connected right now
     Init {
-        /// Trigger device as VID:PID (see `dswitch usb list`)
+        /// Trigger device as VID:PID (see `jankykvm usb list`)
         #[arg(long, value_name = "VID:PID")]
-        trigger: dswitch_core::usb::VidPid,
+        trigger: jankykvm_core::usb::VidPid,
         /// Overwrite an existing config
         #[arg(long)]
         force: bool,
@@ -109,7 +109,7 @@ enum DisplayCmd {
     /// Apply a profile once (`on_connect` or `on_disconnect`)
     Apply {
         /// on_connect | on_disconnect
-        profile: dswitch_core::config::Event,
+        profile: jankykvm_core::config::Event,
         /// Print exactly what would be called; change nothing
         #[arg(long)]
         dry_run: bool,
@@ -189,10 +189,10 @@ fn main() -> ExitCode {
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,
-        // `dswitch usb watch | head` closing the pipe is a normal way to stop.
+        // `jankykvm usb watch | head` closing the pipe is a normal way to stop.
         Err(e) if is_broken_pipe(e.as_ref()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("dswitch: {e}");
+            eprintln!("jankykvm: {e}");
             ExitCode::FAILURE
         }
     }
@@ -200,14 +200,14 @@ fn main() -> ExitCode {
 
 pub(crate) type Res = Result<(), Box<dyn std::error::Error>>;
 
-/// `dswitch gui`: start `dswitch-gui` from this binary's own directory (never
+/// `jankykvm gui`: start `jankykvm-gui` from this binary's own directory (never
 /// from `$PATH` or the current dir) and return; it runs on its own.
 fn open_gui(cfg_path: Option<std::path::PathBuf>) -> Res {
     let exe = std::env::current_exe()?.canonicalize()?;
     let name = if cfg!(windows) {
-        "dswitch-gui.exe"
+        "jankykvm-gui.exe"
     } else {
-        "dswitch-gui"
+        "jankykvm-gui"
     };
     let gui = exe.parent().ok_or("binary has no parent dir")?.join(name);
     if !gui.is_file() {
@@ -263,7 +263,7 @@ pub(crate) fn opt_clean(s: Option<&str>, max: usize) -> String {
 }
 
 fn usb_list(o: OutOpts, hide_noise: bool) -> Res {
-    let mut devs = dswitch_usb::list_devices()?;
+    let mut devs = jankykvm_usb::list_devices()?;
     if hide_noise {
         devs.retain(|d| !d.is_noise());
     }
@@ -301,13 +301,13 @@ fn usb_list(o: OutOpts, hide_noise: bool) -> Res {
 fn usb_watch(o: OutOpts) -> Res {
     let mut watcher = NusbWatcher::new()?;
     eprintln!(
-        "dswitch: watching USB hotplug ({} devices connected now). Ctrl+C to stop.",
+        "jankykvm: watching USB hotplug ({} devices connected now). Ctrl+C to stop.",
         watcher.devices().len()
     );
     let start = Instant::now();
     loop {
         let Some(ev) = watcher.next_event()? else {
-            eprintln!("dswitch: hotplug watch ended");
+            eprintln!("jankykvm: hotplug watch ended");
             return Ok(());
         };
         let mut w = io::stdout().lock();

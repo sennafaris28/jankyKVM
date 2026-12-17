@@ -1,14 +1,14 @@
-//! `dswitch display …`
+//! `jankykvm display …`
 
 use std::io::{self, Write};
 
-use dswitch_core::display::Display;
+use jankykvm_core::display::Display;
 use serde_json::{Value, json};
 
 use crate::{Res, opt_clean};
 
 fn display_json(d: &Display) -> Value {
-    let mode = |m: &Option<dswitch_core::display::Mode>| {
+    let mode = |m: &Option<jankykvm_core::display::Mode>| {
         m.as_ref()
             .map(|m| json!({ "width": m.width, "height": m.height, "refresh_hz": m.refresh_hz }))
     };
@@ -31,7 +31,7 @@ fn display_json(d: &Display) -> Value {
 }
 
 pub(crate) fn list(json_out: bool) -> Res {
-    let backend = dswitch_display::detect()?;
+    let backend = jankykvm_display::detect()?;
     let displays = backend.list()?;
     let mut w = io::stdout().lock();
     if json_out {
@@ -80,13 +80,13 @@ pub(crate) fn list(json_out: bool) -> Res {
 
 pub(crate) fn apply(
     cfg_path: Option<std::path::PathBuf>,
-    event: dswitch_core::config::Event,
+    event: jankykvm_core::config::Event,
     dry_run: bool,
     verify: bool,
     yes: bool,
 ) -> Res {
-    use dswitch_core::config::Config;
-    use dswitch_display::ApplyMode;
+    use jankykvm_core::config::Config;
+    use jankykvm_display::ApplyMode;
     use std::io::IsTerminal;
 
     if !dry_run && !yes && !io::stdin().is_terminal() {
@@ -104,18 +104,18 @@ pub(crate) fn apply(
     }
     let path = crate::config_cmd::resolve_path(cfg_path)?;
     let cfg = Config::load(&path)?;
-    let backend = dswitch_display::detect()?;
+    let backend = jankykvm_display::detect()?;
     let current = backend.list()?;
-    let mut target = dswitch_core::profile::resolve(&cfg, event, &current)?;
+    let mut target = jankykvm_core::profile::resolve(&cfg, event, &current)?;
 
     // Remembered placements: learn from the current layout first (it may hold a
     // change made in GNOME Settings since the last switch), then hint the
     // backend. Dry runs learn in memory only and write nothing.
     let mut warnings = Vec::new();
-    let store_path = dswitch_core::placement::Placements::default_path();
+    let store_path = jankykvm_core::placement::Placements::default_path();
     let (mut store, warn) = store_path
         .as_deref()
-        .map(dswitch_core::placement::Placements::load)
+        .map(jankykvm_core::placement::Placements::load)
         .unwrap_or_default();
     warnings.extend(warn);
     if store.record(&current)
@@ -125,7 +125,7 @@ pub(crate) fn apply(
     {
         warnings.push(format!("saving {}: {e}", p.display()));
     }
-    dswitch_core::placement::attach(&mut target, &store);
+    jankykvm_core::placement::attach(&mut target, &store);
 
     let mut w = io::stdout().lock();
     for x in &warnings {
@@ -174,9 +174,9 @@ pub(crate) fn apply(
     } else {
         None
     };
-    let mut log = dswitch_daemon::applog::AppLog::open();
+    let mut log = jankykvm_daemon::applog::AppLog::open();
     if mode == ApplyMode::Real {
-        use dswitch_core::display::summarize;
+        use jankykvm_core::display::summarize;
         log.line(&format!(
             "apply start: profile={} config={} backend={}",
             event.name(),
@@ -267,30 +267,30 @@ const EARLY_INPUT: std::time::Duration = std::time::Duration::from_millis(300);
 /// proper signal handling lands with the daemon in step 5.)
 /// Remember the layout the user just kept.
 fn remember_now(
-    backend: &dyn dswitch_display::DisplayBackend,
-    log: &mut dswitch_daemon::applog::AppLog,
+    backend: &dyn jankykvm_display::DisplayBackend,
+    log: &mut jankykvm_daemon::applog::AppLog,
 ) {
     if let (Ok(ds), Some(p)) = (
         backend.list(),
-        dswitch_core::placement::Placements::default_path(),
+        jankykvm_core::placement::Placements::default_path(),
     ) {
-        for e in dswitch_core::placement::Placements::record_to_disk(&p, &ds) {
+        for e in jankykvm_core::placement::Placements::record_to_disk(&p, &ds) {
             log.line(&format!("placements: {e}"));
         }
     }
 }
 
 fn keep_or_revert(
-    backend: &dyn dswitch_display::DisplayBackend,
-    snap: &dswitch_display::Snapshot,
+    backend: &dyn jankykvm_display::DisplayBackend,
+    snap: &jankykvm_display::Snapshot,
     yes: bool,
-    log: &mut dswitch_daemon::applog::AppLog,
+    log: &mut jankykvm_daemon::applog::AppLog,
 ) -> Res {
-    use dswitch_core::display::summarize;
+    use jankykvm_core::display::summarize;
     use std::sync::mpsc;
     use std::time::Duration;
 
-    let state_now = |log: &mut dswitch_daemon::applog::AppLog, label: &str| match backend.list() {
+    let state_now = |log: &mut jankykvm_daemon::applog::AppLog, label: &str| match backend.list() {
         Ok(ds) => log.line(&format!("  {label}: {}", summarize(&ds))),
         Err(e) => log.line(&format!("  {label}: ERROR reading state: {e}")),
     };
@@ -413,9 +413,9 @@ fn keep_or_revert(
 const WATCH_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
 pub(crate) fn watch() -> Res {
-    let backend = dswitch_display::detect()?;
+    let backend = jankykvm_display::detect()?;
     eprintln!(
-        "dswitch: watching display state via {} every {}ms (read-only). Ctrl+C to stop.",
+        "jankykvm: watching display state via {} every {}ms (read-only). Ctrl+C to stop.",
         backend.name(),
         WATCH_POLL.as_millis()
     );
@@ -424,7 +424,7 @@ pub(crate) fn watch() -> Res {
     let mut last = String::new();
     loop {
         let now = match backend.list() {
-            Ok(ds) => dswitch_core::display::summarize(&ds),
+            Ok(ds) => jankykvm_core::display::summarize(&ds),
             Err(e) => format!("ERROR reading state: {e}"),
         };
         if now != last {

@@ -1,6 +1,6 @@
 [package]
-name = "dswitch-core"
-description = "Domain types and pure logic for dswitch (no OS calls)"
+name = "jankykvm-core"
+description = "Domain types and pure logic for jankykvm (no OS calls)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

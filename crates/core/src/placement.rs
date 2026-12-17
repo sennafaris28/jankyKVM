@@ -125,7 +125,7 @@ impl Placements {
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let body = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
         let text = format!(
-            "# dswitch remembered placements (cache; safe to delete).\n# Last mode/scale/position seen for each display while it was on.\n\n{body}"
+            "# jankykvm remembered placements (cache; safe to delete).\n# Last mode/scale/position seen for each display while it was on.\n\n{body}"
         );
         crate::config::write_atomic(path, text.as_bytes())
     }
@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn bad_file_is_ignored_not_fatal() {
-        let dir = std::env::temp_dir().join(format!("dswitch-pl-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jankykvm-pl-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("placements.toml");
         std::fs::write(&f, "garbage = [").unwrap();

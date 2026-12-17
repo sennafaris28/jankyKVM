@@ -1,5 +1,5 @@
 //! Soak harness: drives the real daemon event loop (`Daemon::run`, same code
-//! as `dswitch run`) with synthetic USB events through `MockUsbWatcher`, one
+//! as `jankykvm run`) with synthetic USB events through `MockUsbWatcher`, one
 //! connect + one disconnect per cycle, each awaited until the loop has acted.
 //! Samples this process's RSS / FDs / threads every N cycles into a CSV and
 //! fails (exit 1) if the least-squares slope over the last 80% of samples is
@@ -13,13 +13,13 @@
 //!   `--i-am-at-the-machine`, is capped at 50 cycles and paced 10 s apart.
 
 use clap::{Parser, ValueEnum};
-use dswitch_core::config::Config;
-use dswitch_core::profile::Target;
-use dswitch_core::usb::{UsbDevice, UsbEvent};
-use dswitch_daemon::metrics::{ProcSample, sample};
-use dswitch_daemon::pipeline::{NeverLocked, Pipeline};
-use dswitch_daemon::{Daemon, Msg};
-use dswitch_display::{
+use jankykvm_core::config::Config;
+use jankykvm_core::profile::Target;
+use jankykvm_core::usb::{UsbDevice, UsbEvent};
+use jankykvm_daemon::metrics::{ProcSample, sample};
+use jankykvm_daemon::pipeline::{NeverLocked, Pipeline};
+use jankykvm_daemon::{Daemon, Msg};
+use jankykvm_display::{
     ApplyMode, ApplyReport, DisplayBackend, DisplayError, RestoreReport, Snapshot,
 };
 use std::io::Write;
@@ -41,7 +41,7 @@ enum Backend {
 }
 
 #[derive(Parser)]
-#[command(about = "Soak-test the dswitch daemon pipeline for leaks and slowdown")]
+#[command(about = "Soak-test the jankykvm daemon pipeline for leaks and slowdown")]
 struct Args {
     #[arg(long, default_value_t = 10_000)]
     cycles: u64,
@@ -52,7 +52,7 @@ struct Args {
     /// CSV path (default soak-results/<backend>-<cycles>.csv)
     #[arg(long)]
     out: Option<PathBuf>,
-    /// Display rules for mutter-* backends (default: your dswitch config)
+    /// Display rules for mutter-* backends (default: your jankykvm config)
     #[arg(long)]
     config: Option<PathBuf>,
     /// Required for --backend mutter-real
@@ -91,7 +91,7 @@ impl DisplayBackend for DryRun {
     fn name(&self) -> &'static str {
         "mutter (dry-run)"
     }
-    fn list(&self) -> Result<Vec<dswitch_core::display::Display>, DisplayError> {
+    fn list(&self) -> Result<Vec<jankykvm_core::display::Display>, DisplayError> {
         self.0.list()
     }
     fn apply(&self, t: &Target, _m: ApplyMode) -> Result<ApplyReport, DisplayError> {
@@ -119,7 +119,7 @@ fn config_for(args: &Args) -> Result<Config, String> {
         let path = args
             .config
             .clone()
-            .or_else(dswitch_core::config::default_path)
+            .or_else(jankykvm_core::config::default_path)
             .ok_or("no config path")?;
         let mut c = Config::load(&path).map_err(|e| e.to_string())?;
         let t = Config::from_toml(trigger).map_err(|e| format!("{e:?}"))?;
@@ -169,7 +169,7 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(e) => {
-            eprintln!("dswitch-soak: {e}");
+            eprintln!("jankykvm-soak: {e}");
             ExitCode::from(2)
         }
     }
@@ -193,18 +193,18 @@ fn real_main() -> Result<bool, String> {
     let cfg = config_for(&args)?;
     let backend: Box<dyn DisplayBackend> = match args.backend {
         Backend::Mock => {
-            Box::new(dswitch_display::mock::MockDisplayBackend::laptop_plus_external())
+            Box::new(jankykvm_display::mock::MockDisplayBackend::laptop_plus_external())
         }
         Backend::MutterDryRun => Box::new(DryRun(
-            dswitch_display::detect().map_err(|e| e.to_string())?,
+            jankykvm_display::detect().map_err(|e| e.to_string())?,
         )),
-        Backend::MutterReal => dswitch_display::detect().map_err(|e| e.to_string())?,
+        Backend::MutterReal => jankykvm_display::detect().map_err(|e| e.to_string())?,
     };
 
     let (tx, rx) = std::sync::mpsc::channel::<Msg>();
     let (feed_tx, feed_rx) = std::sync::mpsc::channel::<UsbEvent>();
-    let watcher = dswitch_usb::MockUsbWatcher::with_feed([], feed_rx);
-    dswitch_daemon::spawn_usb(watcher, tx.clone())?;
+    let watcher = jankykvm_usb::MockUsbWatcher::with_feed([], feed_rx);
+    jankykvm_daemon::spawn_usb(watcher, tx.clone())?;
 
     let acted = Arc::new(AtomicU64::new(0));
     let rows: Arc<Mutex<Vec<Row>>> = Arc::new(Mutex::new(Vec::new()));
@@ -267,7 +267,7 @@ fn real_main() -> Result<bool, String> {
         placements: None,
         write_apply_log: false,
         act_counter: Some(acted.clone()),
-        periodic: dswitch_daemon::metrics::Periodic::new(
+        periodic: jankykvm_daemon::metrics::Periodic::new(
             &Default::default(),
             Duration::from_secs(3600),
         ),
@@ -346,7 +346,7 @@ fn real_main() -> Result<bool, String> {
     let first = &rows[0].s;
     let last = &rows[n - 1].s;
     let mut report = format!(
-        "dswitch soak: backend={name} cycles={cycles} decisions={} wall={:.1}s\n\
+        "jankykvm soak: backend={name} cycles={cycles} decisions={} wall={:.1}s\n\
          counters: {counters:?}\n\
          event→apply latency ms (p50,p95,max): {latency:?}\n\
          first sample: rss={}KiB fds={} threads={}; last: rss={}KiB fds={} threads={}\n\

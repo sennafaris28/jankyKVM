@@ -20,7 +20,7 @@ pub struct ProcSample {
     pub threads: u64,
     /// utime + stime, in ticks of 1/USER_HZ s.
     pub cpu_ticks: u64,
-    /// Live child processes (dswitch spawns none on GNOME; KDE/X11 backends will).
+    /// Live child processes (jankykvm spawns none on GNOME; KDE/X11 backends will).
     pub children: u64,
     /// Children in state Z (exited, not reaped). Must stay 0.
     pub zombies: u64,
@@ -128,12 +128,12 @@ pub struct Periodic {
     /// CPU % (of one core) over the last interval.
     pub cpu_pct: Option<f64>,
     pub latest: Option<ProcSample>,
-    /// Emit the 60 s metrics line (DSWITCH_LOG=debug).
+    /// Emit the 60 s metrics line (JANKYKVM_LOG=debug).
     pub debug: bool,
 }
 
 impl Periodic {
-    pub fn new(cfg: &dswitch_core::config::Watchdog, every: std::time::Duration) -> Self {
+    pub fn new(cfg: &jankykvm_core::config::Watchdog, every: std::time::Duration) -> Self {
         Self {
             every,
             next: std::time::Instant::now() + every,
@@ -141,12 +141,12 @@ impl Periodic {
             last: None,
             cpu_pct: None,
             latest: None,
-            debug: std::env::var("DSWITCH_LOG").is_ok_and(|v| v == "debug"),
+            debug: std::env::var("JANKYKVM_LOG").is_ok_and(|v| v == "debug"),
         }
     }
 
     /// New limits from a reloaded config; the baseline is kept.
-    pub fn set_limits(&mut self, cfg: &dswitch_core::config::Watchdog) {
+    pub fn set_limits(&mut self, cfg: &jankykvm_core::config::Watchdog) {
         self.watchdog.max_rss_kb = cfg.max_rss_mb * 1024;
         self.watchdog.fd_growth = cfg.max_fd_growth;
         self.watchdog.thread_growth = cfg.max_thread_growth;
@@ -200,7 +200,7 @@ pub struct Watchdog {
 }
 
 impl Watchdog {
-    pub fn new(cfg: &dswitch_core::config::Watchdog) -> Self {
+    pub fn new(cfg: &jankykvm_core::config::Watchdog) -> Self {
         Self {
             max_rss_kb: cfg.max_rss_mb * 1024,
             fd_growth: cfg.max_fd_growth,
@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn parses_stat_with_spaces_and_parens_in_comm() {
-        let st = "1234 (dswitch (x) y) S 1 2 3 4 5 6 7 8 9 10 42 8 0 0 20 0 9";
+        let st = "1234 (jankykvm (x) y) S 1 2 3 4 5 6 7 8 9 10 42 8 0 0 20 0 9";
         assert_eq!(state_of(st), Some('S'));
         assert_eq!(stat_cpu_ticks(st).unwrap(), 50);
     }
@@ -274,7 +274,7 @@ mod tests {
 
     #[test]
     fn watchdog_fires_once_and_clears() {
-        let mut w = Watchdog::new(&dswitch_core::config::Watchdog {
+        let mut w = Watchdog::new(&jankykvm_core::config::Watchdog {
             max_rss_mb: 1,
             max_fd_growth: 2,
             max_thread_growth: 1,

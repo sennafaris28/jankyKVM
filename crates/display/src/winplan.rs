@@ -16,7 +16,7 @@
 //!    Remembered placements are used when they form a valid arrangement;
 //!    otherwise the arrangement Windows produced in phase 1 is translated.
 
-use dswitch_core::profile::Target;
+use jankykvm_core::profile::Target;
 
 pub type Adapter = (u32, i32);
 
@@ -339,9 +339,9 @@ pub fn connector_name(tech: i32, instance: u32) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dswitch_core::config::{Action, Event};
-    use dswitch_core::placement::Placement;
-    use dswitch_core::profile::TargetDisplay;
+    use jankykvm_core::config::{Action, Event};
+    use jankykvm_core::placement::Placement;
+    use jankykvm_core::profile::TargetDisplay;
 
     const A: Adapter = (1, 0);
 

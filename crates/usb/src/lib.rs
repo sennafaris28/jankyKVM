@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use dswitch_core::usb::{UsbDevice, UsbEvent};
+use jankykvm_core::usb::{UsbDevice, UsbEvent};
 
 mod mock;
 pub use mock::MockUsbWatcher;

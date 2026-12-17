@@ -2,7 +2,7 @@
 //! - lock state: `WTSQuerySessionInformationW(WTSSessionInfoEx)` →
 //!   `SessionFlags` (`WTS_SESSIONSTATE_LOCK` / `_UNLOCK`) for our own session,
 //!   read on every check. Microsoft documents these two values as swapped on
-//!   Windows 7 / Server 2008 R2; dswitch targets Windows 10/11.
+//!   Windows 7 / Server 2008 R2; jankykvm targets Windows 10/11.
 //! - sleep/resume: `PowerRegisterSuspendResumeNotification` with a callback,
 //!   the windowless form of `WM_POWERBROADCAST` (same `PBT_APMSUSPEND` /
 //!   `PBT_APMRESUMEAUTOMATIC` events, no hidden window or message loop).

@@ -1,6 +1,6 @@
 [package]
-name = "dswitch-daemon"
-description = "dswitch run: event loop, debounce, safety gates, IPC"
+name = "jankykvm-daemon"
+description = "jankykvm run: event loop, debounce, safety gates, IPC"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,9 +8,9 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-dswitch-core = { path = "../core" }
-dswitch-usb = { path = "../usb" }
-dswitch-display = { path = "../display" }
+jankykvm-core = { path = "../core" }
+jankykvm-usb = { path = "../usb" }
+jankykvm-display = { path = "../display" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1"
 

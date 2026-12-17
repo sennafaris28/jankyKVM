@@ -1,60 +1,64 @@
-# dswitch
+# jankyKVM
 
 USB-triggered display switcher ("poor man's KVM") for Linux, Windows and macOS.
 Plug the dongle in and the displays switch to profile A. Unplug it and they switch to profile B.
-This is the Rust rewrite of jankyKVM.
+This is the Rust rewrite; the original Python/PowerShell/Swift version lives on the `jankykvm-legacy` branch.
 
 > **Status: build step 10 of 10 (all steps built).** Working now: `usb list|watch`, `display list`, `config path|init|check`,
 > `display apply <profile>` (GNOME only) as dry-run, verify, or a real switch with a 30 s keep-or-revert prompt, and
-> `dswitch run`: the daemon that switches automatically on dongle plug/unplug, with the safety gates, plus `stats` / `reload`.
-> Step 6: daemon self-metrics + watchdog, and the `dswitch-soak` harness (results in `soak-results/`).
-> Step 7: `dswitch-gui`, the settings window + tray icon (Linux).
+> `jankykvm run`: the daemon that switches automatically on dongle plug/unplug, with the safety gates, plus `stats` / `reload`.
+> Step 6: daemon self-metrics + watchdog, and the `jankykvm-soak` harness (results in `soak-results/`).
+> Step 7: `jankykvm-gui`, the settings window + tray icon (Linux).
 > Step 8: **Windows** backend (CCD API), Windows daemon gates, named-pipe IPC and metrics. It's compile- and clippy-checked
 > and the planner is unit-tested, but it's **untested on real Windows hardware** (test script: "Windows: test script").
 > Step 9: **macOS** backend (CoreGraphics), macOS daemon gates, metrics and socket location. Compile- and clippy-checked
 > for `aarch64-apple-darwin`, planner unit-tested, **untested on a real Mac** (test script: "macOS: test script").
-> Step 10: `dswitch service install|uninstall` (systemd user unit / LaunchAgent / Task Scheduler + tray autostart), `dswitch doctor`, `dswitch gui`.
+> Step 10: `jankykvm service install|uninstall` (systemd user unit / LaunchAgent / Task Scheduler + tray autostart), `jankykvm doctor`, `jankykvm gui`.
 > Linux install verified by dry-run + `systemd-analyze verify` only; **the real install is yours to run**. macOS/Windows installers are untested.
+
+## Download
+
+Prebuilt archives for Linux, Windows and macOS are on the [Releases](https://github.com/sennafaris28/jankyKVM/releases) page, with a `SHA256SUMS` file. They're built by `.github/workflows/release.yml` whenever a `v*` tag is pushed. Only the Linux build has been tested on real hardware; the macOS binaries are unsigned.
 
 ## Build
 
 ```bash
 cargo build --release
-./target/release/dswitch usb list
-./target/release/dswitch usb watch          # human-readable
-./target/release/dswitch usb watch --json   # JSON lines, e.g. | jq
-./target/release/dswitch display list       # table
-./target/release/dswitch display list --json
+./target/release/jankykvm usb list
+./target/release/jankykvm usb watch          # human-readable
+./target/release/jankykvm usb watch --json   # JSON lines, e.g. | jq
+./target/release/jankykvm display list       # table
+./target/release/jankykvm display list --json
 
 # config
-./target/release/dswitch config path                       # ~/.config/dswitch/config.toml on Linux
-./target/release/dswitch config init --trigger 3554:f58a   # starter config from what's plugged in now
-./target/release/dswitch config check
+./target/release/jankykvm config path                       # ~/.config/jankykvm/config.toml on Linux
+./target/release/jankykvm config init --trigger 3554:f58a   # starter config from what's plugged in now
+./target/release/jankykvm config check
 
 # what would happen (changes nothing)
-./target/release/dswitch display apply on_connect --dry-run
-./target/release/dswitch display apply on_disconnect --dry-run --verify   # + Mutter validates it and the undo
+./target/release/jankykvm display apply on_connect --dry-run
+./target/release/jankykvm display apply on_disconnect --dry-run --verify   # + Mutter validates it and the undo
 
 # really switch (asks "keep?" and reverts after 30 s unless you type y + Enter)
-./target/release/dswitch display apply on_disconnect
+./target/release/jankykvm display apply on_disconnect
 
 # daemon: switch automatically when the trigger comes or goes (foreground; Ctrl+C stops it)
-./target/release/dswitch run
-./target/release/dswitch stats          # from another terminal
-./target/release/dswitch reload         # after editing the config
+./target/release/jankykvm run
+./target/release/jankykvm stats          # from another terminal
+./target/release/jankykvm reload         # after editing the config
 
 # settings window + tray icon (separate process; the daemon keeps running without it)
-./target/release/dswitch-gui
-./target/release/dswitch-gui --config /some/other/config.toml
-./target/release/dswitch gui            # same, launched from the CLI
+./target/release/jankykvm-gui
+./target/release/jankykvm-gui --config /some/other/config.toml
+./target/release/jankykvm gui            # same, launched from the CLI
 
 # health check (read-only)
-./target/release/dswitch doctor
+./target/release/jankykvm doctor
 
 # start at login: daemon + tray icon (see "Install / autostart")
-./target/release/dswitch service install --dry-run   # print every file + command first
-./target/release/dswitch service install
-./target/release/dswitch service uninstall           # --purge also deletes config + state
+./target/release/jankykvm service install --dry-run   # print every file + command first
+./target/release/jankykvm service install
+./target/release/jankykvm service uninstall           # --purge also deletes config + state
 ```
 
 The binary needs no root and no udev rules: enumeration and hotplug only read device descriptors and never open the device.
@@ -66,10 +70,10 @@ The binary needs no root and no udev rules: enumeration and hotplug only read de
 | `crates/core` | Domain types, config (strict TOML, validation, atomic save), profile resolution (`resolve` → `Target`), EDID identity parsing (Mutter-compatible), serial masking, terminal sanitising. No USB/display OS calls. |
 | `crates/usb` | `UsbWatcher` trait, `NusbWatcher` (real), `MockUsbWatcher` (tests/soak). |
 | `crates/display` | `DisplayBackend` trait (`list`, `apply(target, DryRun/Verify/Real)`), runtime `detect()`, GNOME/Mutter backend + pure planner, Windows CCD backend (`windows/`, FFI) + pure planner (`winplan.rs`), macOS CoreGraphics backend (`macos/`, FFI) + pure planner (`macplan.rs`, reuses `winplan::layout`). |
-| `crates/daemon` | `dswitch run`: event loop, level-triggered pipeline + safety gates (pure, unit-tested), logind (Linux) / WTS + power notifications (Windows) / CGSession + IOKit power (macOS) lock/sleep, IPC socket or named pipe, single-instance lock, `apply.log`. |
-| `crates/cli` | `dswitch` binary (clap), incl. `doctor` and `service install/uninstall` (`service.rs`: pure per-OS planner + executor). Also `dswitchd`: the daemon without a console window, for the Windows logon task. |
-| `crates/gui` | `dswitch-gui` binary: Slint settings window + tray. `.slint` files in `ui/`, logic in `src/`. |
-| `crates/soak` | `dswitch-soak` binary: drives the real `Daemon::run` loop with synthetic USB events, samples RSS/FD/threads, fails on growth. |
+| `crates/daemon` | `jankykvm run`: event loop, level-triggered pipeline + safety gates (pure, unit-tested), logind (Linux) / WTS + power notifications (Windows) / CGSession + IOKit power (macOS) lock/sleep, IPC socket or named pipe, single-instance lock, `apply.log`. |
+| `crates/cli` | `jankykvm` binary (clap), incl. `doctor` and `service install/uninstall` (`service.rs`: pure per-OS planner + executor). Also `jankykvmd`: the daemon without a console window, for the Windows logon task. |
+| `crates/gui` | `jankykvm-gui` binary: Slint settings window + tray. `.slint` files in `ui/`, logic in `src/`. |
+| `crates/soak` | `jankykvm-soak` binary: drives the real `Daemon::run` loop with synthetic USB events, samples RSS/FD/threads, fails on growth. |
 
 `crates/display` has `MockDisplayBackend`, and `crates/usb` has `MockUsbWatcher` (with a blocking feed for paced soak events). 
 
@@ -110,7 +114,7 @@ So two identical monitors always get two keys, which means two GUI rows. Keys ar
 | 3 | `SWAYSOCK` / `HYPRLAND_INSTANCE_SIGNATURE` | `wlr-randr` / `hyprctl` | not yet |
 | 4 | `DISPLAY` set | `xrandr` | not yet |
 
-Each D-Bus call has a 5 s timeout, so a hung compositor can't hang dswitch.
+Each D-Bus call has a 5 s timeout, so a hung compositor can't hang jankykvm.
 
 ### Why zbus 5.19, not 6.x
 
@@ -120,7 +124,7 @@ The cost: zbus, with `async-io` and no tokio, accounts for most of the ~84 crate
 
 ## Config
 
-The schema is the one in the spec: `[trigger]`, `[[displays]]` with per-event actions, and `[safety]`. `dswitch config init` writes a starter config:
+The schema is the one in the spec: `[trigger]`, `[[displays]]` with per-event actions, and `[safety]`. `jankykvm config init` writes a starter config:
 
 - **on_connect:** every display on, and the first external becomes primary.
 - **on_disconnect:** only the built-in panel stays on, as primary. If there's no built-in panel, everything is left alone.
@@ -166,13 +170,13 @@ How the planner handles position, mode and settings:
 
 Method:
 - **1 (temporary)** is what real applies will use. Method 2 (persistent) makes GNOME Shell show its own "Keep these settings?" dialog on every switch, which you don't want from a daemon.
-- **`--verify` sends method 0.** In Mutter 50.1 the D-Bus handler runs every validation step, then the native backend returns *before* `apply_crtc_assignments`. Nothing is applied. This rests on the source code; there's no separate live proof. An earlier version of this README cited "serial unchanged" as live evidence, but Mutter only bumps the serial on a hotplug/resource re-read (`meta_monitor_manager_real_read_current_state`), not when a config is applied, so it proves nothing here. GNOME Settings uses the same mechanism. Mutter 50.1 has no X11 backend, and dswitch refuses `--verify` on X11 sessions because older X11 Mutters weren't checked.
-- **Mutter 50.1 reports stale primary flags.** `meta_logical_monitor_make_primary` only ever sets `is_primary = TRUE`, and nothing clears it, while `rebuild_logical_monitors` reuses old logical-monitor objects. After the primary moves to a screen that was just turned on, `GetCurrentState` claims **two** primaries. This was seen live on 16/12/2026: on_connect landed in 5 ms, but the check failed for 12 s and rolled back. dswitch takes the real primary from **`GetResources`'s per-output `primary` flag**, which Mutter resets on every apply, and corrects the logical flags from it. That matters for the post-apply check, and for snapshots too: a snapshot with two primaries would produce a rollback that Mutter rejects.
-- A **stale serial** makes Mutter reject the call with "based on stale information". The serial only changes on **hotplug**, so this protects against monitors being plugged or unplugged between read and apply. It does *not* catch another program (Settings, Super+P) changing the layout in between. dswitch narrows that window by re-reading the state right before every apply.
+- **`--verify` sends method 0.** In Mutter 50.1 the D-Bus handler runs every validation step, then the native backend returns *before* `apply_crtc_assignments`. Nothing is applied. This rests on the source code; there's no separate live proof. An earlier version of this README cited "serial unchanged" as live evidence, but Mutter only bumps the serial on a hotplug/resource re-read (`meta_monitor_manager_real_read_current_state`), not when a config is applied, so it proves nothing here. GNOME Settings uses the same mechanism. Mutter 50.1 has no X11 backend, and jankyKVM refuses `--verify` on X11 sessions because older X11 Mutters weren't checked.
+- **Mutter 50.1 reports stale primary flags.** `meta_logical_monitor_make_primary` only ever sets `is_primary = TRUE`, and nothing clears it, while `rebuild_logical_monitors` reuses old logical-monitor objects. After the primary moves to a screen that was just turned on, `GetCurrentState` claims **two** primaries. This was seen live on 16/12/2026: on_connect landed in 5 ms, but the check failed for 12 s and rolled back. jankyKVM takes the real primary from **`GetResources`'s per-output `primary` flag**, which Mutter resets on every apply, and corrects the logical flags from it. That matters for the post-apply check, and for snapshots too: a snapshot with two primaries would produce a rollback that Mutter rejects.
+- A **stale serial** makes Mutter reject the call with "based on stale information". The serial only changes on **hotplug**, so this protects against monitors being plugged or unplugged between read and apply. It does *not* catch another program (Settings, Super+P) changing the layout in between. jankyKVM narrows that window by re-reading the state right before every apply.
 
 ## Real apply: what happens
 
-`dswitch display apply <profile>` without `--dry-run` runs these steps:
+`jankykvm display apply <profile>` without `--dry-run` runs these steps:
 
 1. Loads and validates the config, then resolves the profile against the displays connected right now. A profile that would leave 0 screens on is refused.
 2. Takes a **snapshot** of the current layout: positions, modes, scale, rotation, mirrors, primary, color settings.
@@ -183,19 +187,19 @@ Method:
 
 `--dry-run --verify` sends both the forward config **and the rollback config** to Mutter with method 0. So before a real switch you know that Mutter accepts both the switch and the undo.
 
-Every real apply is logged to `~/.local/state/dswitch/apply.log` (0600, rotated at 1 MiB). The log records the layout before the apply, what each display should end up as, the confirm timeline (how long a waking screen took), what the keep prompt received, and every keep or revert with the resulting layout.
+Every real apply is logged to `~/.local/state/jankykvm/apply.log` (0600, rotated at 1 MiB). The log records the layout before the apply, what each display should end up as, the confirm timeline (how long a waking screen took), what the keep prompt received, and every keep or revert with the resulting layout.
 
 When a real apply doesn't reach its target, the error lists, for each display, what was wanted versus what was last seen. It also shows a timeline of every distinct state Mutter reported during the 3 s check.
 
 To watch state changes live (read-only), run this in a second terminal while you test:
 
 ```bash
-./target/release/dswitch display watch
+./target/release/jankykvm display watch
 ```
 
 Known gap: pressing **Ctrl+C during the 30 s prompt exits without reverting**. Std Rust can't catch SIGINT, and signal handling comes with the daemon in step 5. If you want to revert, just wait, or press Enter.
 
-## Daemon (`dswitch run`)
+## Daemon (`jankykvm run`)
 
 ### Threads, not tokio
 There is one event-loop thread. It makes every decision, and it is the only place that applies a profile. That makes applies **single-flight by construction**: two can never run at once.
@@ -225,7 +229,7 @@ On a pending change, these gates run in order and are re-checked at every wake-u
 | `hold_off_after_resume_s` (default 20) | Holds the change after resume, then re-evaluates presence. A dongle plugged in while the laptop slept switches once the hold-off ends. |
 | `skip_while_locked` (default true; `config init` writes **false**) | Reads logind `LockedHint` of the user's graphical session, found via `user/self` → `Display`, so it also works from a systemd user service. While locked, the change waits and is re-checked every 2 s; it is applied after unlock. **Fail closed**: if the lock state can't be read, the change is held. **Why `config init` turns it off:** with a KVM switch the usual routine is "lock the laptop, then flip the switch". With the gate on, the change waits for an unlock that can only happen after switching back, so it never happens (seen live 16/12/2026). Mutter 50.1's `ApplyMonitorsConfig` has no lock check, and confirm + rollback, never-zero-displays, the rate limit and the resume hold-off all still apply. |
 | `settle_ms` (default 800) | Gives the monitor time to appear. The loop stays responsive during the wait. |
-| `max_applies_per_minute` (default 6, range 1–60) | Counts applies and failed attempts in a rolling minute. No-ops don't count. Over the limit, the daemon **stops switching** and logs an error until `dswitch reload` or a restart. |
+| `max_applies_per_minute` (default 6, range 1–60) | Counts applies and failed attempts in a rolling minute. No-ops don't count. Over the limit, the daemon **stops switching** and logs an error until `jankykvm reload` or a restart. |
 
 The apply itself runs these steps in order:
 1. Read the current state.
@@ -236,36 +240,36 @@ The apply itself runs these steps in order:
 6. If confirmation fails, roll back automatically.
 7. Learn placements again.
 
-Unlike the CLI, the daemon has **no keep/revert prompt**, because there's nobody to ask. Its safety net is the automatic rollback when the result can't be confirmed. Every real apply is also logged to `~/.local/state/dswitch/apply.log`.
+Unlike the CLI, the daemon has **no keep/revert prompt**, because there's nobody to ask. Its safety net is the automatic rollback when the result can't be confirmed. Every real apply is also logged to `~/.local/state/jankykvm/apply.log`.
 
-Default latency is about debounce + settle = 2.3 s plus the apply. To get under the spec's ~2 s, lower `debounce_ms` (e.g. 800). Event→apply latency p50/p95/max shows in `dswitch stats`.
+Default latency is about debounce + settle = 2.3 s plus the apply. To get under the spec's ~2 s, lower `debounce_ms` (e.g. 800). Event→apply latency p50/p95/max shows in `jankykvm stats`.
 
 ### IPC, single instance
-`$XDG_RUNTIME_DIR/dswitch/` must be ours and 0700; it is created that way, and the daemon refuses otherwise. It holds:
-- **`daemon.lock`**: an exclusive `flock` (std `File::try_lock`, stable since Rust 1.89). A second `dswitch run` exits with "already running".
+`$XDG_RUNTIME_DIR/jankykvm/` must be ours and 0700; it is created that way, and the daemon refuses otherwise. It holds:
+- **`daemon.lock`**: an exclusive `flock` (std `File::try_lock`, stable since Rust 1.89). A second `jankykvm run` exits with "already running".
 - **`ipc.sock`** (0600): one request line in, one JSON line out. Exactly two commands, no payload: `stats` (read-only, served from a snapshot, so it answers even mid-apply) and `reload` (re-read the config from disk; an invalid file keeps the old config and returns the error). Anything else gets `unknown command`. Requests are capped at 64 bytes, with 2 s timeouts.
 - Peer credentials aren't checked, because `peer_cred` is unstable in std. Access control is the directory permissions. There is no `/tmp` fallback.
 
 Logs go to stderr (journald under systemd, step 10). They contain VID:PID and port only, never serials; a test asserts this.
 
 ### Remembered placements
-On every apply (CLI or daemon), dswitch records each enabled display's mode, scale and position in `~/.local/state/dswitch/placements.toml` (0600, capped at 64 displays; it's a cache, safe to delete). When a profile turns a display back on, the planner uses:
+On every apply (CLI or daemon), jankyKVM records each enabled display's mode, scale and position in `~/.local/state/jankykvm/placements.toml` (0600, capped at 64 displays; it's a cache, safe to delete). When a profile turns a display back on, the planner uses:
 - its **remembered mode**, if that resolution and refresh (±0.5 Hz) still exist. Your ASUS returns at 119.998 Hz instead of the EDID-preferred 59.95 Hz.
 - its remembered scale.
 - its **remembered position**, translated so the screens already on line up with how they were remembered. If that would overlap or leave a gap, it is appended to the right instead, and the plan notes say so.
 
-Because it learns from the state *before* each apply, a change you make in GNOME Settings is picked up the next time dswitch switches away from it. Dry runs learn in memory only and write nothing.
+Because it learns from the state *before* each apply, a change you make in GNOME Settings is picked up the next time jankyKVM switches away from it. Dry runs learn in memory only and write nothing.
 
 ## Self-monitoring (daemon)
 
-`dswitch stats` shows a **live** `/proc/self` sample on every call, taken by the IPC thread, so the numbers are current even when the loop has been idle for hours:
+`jankykvm stats` shows a **live** `/proc/self` sample on every call, taken by the IPC thread, so the numbers are current even when the loop has been idle for hours:
 - RSS, open FDs, threads, live child processes, and zombies
 - CPU % over the last 60 s interval
 - the counters, last event and last apply
 - event→apply latency (p50 / p95 / max)
 
 Every 60 s the loop also takes a sample and:
-- with `DSWITCH_LOG=debug`, logs a `debug: metrics …` line;
+- with `JANKYKVM_LOG=debug`, logs a `debug: metrics …` line;
 - runs the **watchdog**: an RSS ceiling, FD and thread growth over the baseline taken at the first check, and any zombie child. A breach logs one `ERROR: watchdog: … snapshot {…}` line until it clears. It never restarts anything.
 
 ```toml
@@ -277,18 +281,18 @@ max_thread_growth = 8
 
 **Why `/proc` and not `sysinfo`:** everything the spec asks for is a few lines of parsing on Linux, and `sysinfo` brings a big dependency tree for it. CPU time is `utime + stime` in USER_HZ ticks, and USER_HZ is fixed at 100 by the Linux userspace ABI. Child processes come from `/proc/self/task/*/children`; GNOME spawns none, KDE/X11 backends will. Windows and macOS readers come in steps 8/9.
 
-## Soak harness (`dswitch-soak`)
+## Soak harness (`jankykvm-soak`)
 
 ```bash
-cargo build --release -p dswitch-soak
-./target/release/dswitch-soak                                  # mock backend, 10,000 cycles
-./target/release/dswitch-soak --cycles 100000 --sample-every 1000
-./target/release/dswitch-soak --backend mutter-dry-run         # real GNOME backend, every apply a dry run (safe)
-./target/release/dswitch-soak --backend mutter-real --i-am-at-the-machine --cycles 10   # REALLY toggles; ≤50 cycles, 10 s apart
+cargo build --release -p jankykvm-soak
+./target/release/jankykvm-soak                                  # mock backend, 10,000 cycles
+./target/release/jankykvm-soak --cycles 100000 --sample-every 1000
+./target/release/jankykvm-soak --backend mutter-dry-run         # real GNOME backend, every apply a dry run (safe)
+./target/release/jankykvm-soak --backend mutter-real --i-am-at-the-machine --cycles 10   # REALLY toggles; ≤50 cycles, 10 s apart
 ```
 
 How a run works:
-- One cycle is a synthetic trigger connect plus disconnect, VID:PID `dead:beef` (never a real device). Events are fed through `MockUsbWatcher` into the **same `Daemon::run` loop as `dswitch run`**, and each event waits until the loop has decided.
+- One cycle is a synthetic trigger connect plus disconnect, VID:PID `dead:beef` (never a real device). Events are fed through `MockUsbWatcher` into the **same `Daemon::run` loop as `jankykvm run`**, and each event waits until the loop has decided.
 - Debounce and settle are set to 0. The rate-limit window is shrunk to 1 ms through a soak-only hook; production is always 60 s.
 - `apply.log` and `placements.toml` are not touched.
 - Every `--sample-every` cycles, RSS/FDs/threads/CPU/children are written to `soak-results/<backend>-<cycles>.csv`, with a summary in a `.txt` next to it.
@@ -315,18 +319,18 @@ Measured on the owner's running daemon (the step-5 binary) from 14:58 to 15:08 o
 | RSS | 6420 KiB → 6420 KiB |
 | Wakeups (voluntary context switches) | 1204 in 600 s ≈ **2/s** |
 
-**Where the wakeups come from:** all of them are in one thread, `blocking-1`, at exactly 40 per 20 s. dswitch's own threads (`dswitch`, `usb`, `ipc`, `logind-sleep`, `nusb-events`) and the zbus connection threads all showed 0. That thread belongs to `blocking` 1.7.0, which zbus uses for `unblock`. Its pool parks its last idle thread on a 500 ms `wait_timeout` and only lets it exit when the pool has more threads than its limit (`blocking-1.7.0/src/lib.rs` lines 295–308). It costs nothing measurable, but it isn't a true zero.
+**Where the wakeups come from:** all of them are in one thread, `blocking-1`, at exactly 40 per 20 s. jankyKVM's own threads (`jankykvm`, `usb`, `ipc`, `logind-sleep`, `nusb-events`) and the zbus connection threads all showed 0. That thread belongs to `blocking` 1.7.0, which zbus uses for `unblock`. Its pool parks its last idle thread on a 500 ms `wait_timeout` and only lets it exit when the pool has more threads than its limit (`blocking-1.7.0/src/lib.rs` lines 295–308). It costs nothing measurable, but it isn't a true zero.
 - **Options:** accept it (current choice); move zbus to its tokio executor (more dependencies, against the "smaller is better" goal); or report it upstream.
 - The step-6 binary adds one wakeup per 60 s for the metrics tick.
 
 ### Heap profiling
-- `heaptrack ./target/release/dswitch-soak --cycles 10000`, then `heaptrack_gui heaptrack.dswitch-soak.*.zst`.
-- `valgrind --tool=massif ./target/release/dswitch-soak --cycles 2000`, then `ms_print massif.out.*`. It's slow, so use fewer cycles.
+- `heaptrack ./target/release/jankykvm-soak --cycles 10000`, then `heaptrack_gui heaptrack.jankykvm-soak.*.zst`.
+- `valgrind --tool=massif ./target/release/jankykvm-soak --cycles 2000`, then `ms_print massif.out.*`. It's slow, so use fewer cycles.
 - **dhat** (`dhat` 0.3.3, optional; only compiled with the `dhat-heap` feature, so normal builds don't include it or its deps):
   ```bash
-  cargo build --release -p dswitch-soak --features dhat-heap
-  ./target/release/dswitch-soak --cycles 2000 --out /tmp/dhat-soak.csv   # → soak-results/dhat-heap.json
-  cargo run --release -p dswitch --features dhat-heap -- run             # daemon; dhat-heap.json in cwd on exit
+  cargo build --release -p jankykvm-soak --features dhat-heap
+  ./target/release/jankykvm-soak --cycles 2000 --out /tmp/dhat-soak.csv   # → soak-results/dhat-heap.json
+  cargo run --release -p jankykvm --features dhat-heap -- run             # daemon; dhat-heap.json in cwd on exit
   ```
   Open the JSON in DHAT's viewer, `dh_view.html` (in the valgrind source tree, or online at nnethercote.github.io/dh_view/dh_view.html).
   - Result, mock 2000 cycles (4000 decisions), 16/12/2026: 54.7 MB allocated in total, **peak live heap 34 KB, and 1104 B in 7 blocks live at exit** (std's stdout buffer and the like). So no heap leak. The profile is in `soak-results/dhat-heap.json`.
@@ -339,7 +343,7 @@ cargo install --locked cargo-deny cargo-audit
 cargo deny check          # advisories, licenses, bans, sources (config: deny.toml)
 cargo audit               # RustSec advisories against Cargo.lock
 ```
-Both fetch the RustSec advisory database from GitHub. That is the only network access, and it happens at dev time, never in dswitch itself.
+Both fetch the RustSec advisory database from GitHub. That is the only network access, and it happens at dev time, never in jankyKVM itself.
 
 **Results, 16/12/2026** (cargo-deny 0.22.3, cargo-audit 0.23.0):
 - `cargo deny check`: **advisories ok, bans ok, licenses ok, sources ok**. Only duplicate-version warnings (`syn` 2/3, `windows-sys`, `windows-link`), all from upstream crates.
@@ -353,7 +357,7 @@ Both fetch the RustSec advisory database from GitHub. That is the only network a
 - GUI tree, all permissive: `BSD-3-Clause` (tiny-skia), `ISC` (libloading), `BSL-1.0` (clipboard-win, error-code; Windows only).
 - `r-efi`'s license expression includes LGPL-2.1+, but only as one alternative to MIT/Apache, and it only builds for UEFI targets.
 
-## GUI (`dswitch-gui`)
+## GUI (`jankykvm-gui`)
 
 A separate process from the daemon. It edits the config file, saves it atomically (`Config::save`: temp file + fsync + rename, 0600), then sends `reload` over the daemon's socket. Closing the window **hides it to the tray**; the tray's "Quit settings" exits only the GUI. The daemon never depends on the GUI, so a GUI crash can't stop switching.
 
@@ -362,7 +366,7 @@ A separate process from the daemon. It edits the config file, saves it atomicall
 - **Monitors.** One row per physical monitor, keyed like the daemon (EDID serial, else connector), so two identical monitors are two rows. Columns: editable nickname, make/model, connector · mode · state, and **On connect** / **On disconnect** dropdowns (Leave unchanged / Turn on / Turn on + make primary / Turn off / Mirror *each other monitor by nickname*). Configured monitors that aren't connected stay as greyed rows. Validation runs on every edit and shows a ⚠ line under the affected rows: never zero displays on, at most one primary, no mirror loops/chains. Save and Test stay disabled until it's clean.
   - **Identify** puts a full-screen label on that output for about 2 s (see "Identify overlay" below).
   - **Test "on connect" / "on disconnect" now** applies the *unsaved* settings for real, using the same path as the CLI: snapshot, then apply (Mutter confirms, and the backend rolls back by itself if it doesn't), then a **30 s keep-or-revert bar**. Keep confirms it; Revert, the timeout, or quitting the GUI restores the snapshot. Testing doesn't save. Every test, keep and revert is written to `apply.log`.
-- **Status.** Polls `dswitch stats` every 3 s while the window is visible (its own thread, so a hung daemon can't freeze the UI): daemon running/pid/state, backend, last event, last apply, process metrics, non-zero counters.
+- **Status.** Polls `jankykvm stats` every 3 s while the window is visible (its own thread, so a hung daemon can't freeze the UI): daemon running/pid/state, backend, last event, last apply, process metrics, non-zero counters.
 - **About.** Version, license, and Slint's `AboutSlint` attribution (also reachable from the tray menu).
 
 **Threads.** The Slint UI thread owns all state. USB hotplug, the display worker (owns the Mutter backend, one job at a time, so tests can't overlap) and the status poller run on their own threads and post results with `slint::invoke_from_event_loop`. List models are `VecModel`s updated row by row through a keyed diff (`model::diff`), never rebuilt per event.
@@ -377,7 +381,7 @@ A separate process from the daemon. It edits the config file, saves it atomicall
 
 **Accessibility.** Everything is a standard Fluent widget, reachable with Tab / Shift+Tab / Space / arrow keys, and checkboxes and dropdowns carry accessible labels ("On disconnect action for ASUSTek…"). State is never colour-only: connected/not connected is written out, errors are prefixed with ⚠ / "Error:", greyed rows also say "not connected". All sizes are logical pixels or `rem`, so 100–200% scaling (`GDK_SCALE`, GNOME fractional scaling, or `SLINT_SCALE_FACTOR=1.5` for a quick check) scales the layout as a whole.
 
-**Verified headless** (16/12/2026) with Slint's MCP debug server (`SLINT_EMIT_DEBUG_INFO=1 SLINT_MCP_PORT=9315 SLINT_BACKEND=headless cargo run -p dswitch-gui --features slint/mcp -- --config <copy>`): all four tabs render with live data (3 USB devices, dongle ticked; the 2 monitors with their current rules; daemon stats). Picking "Turn off" for both on-disconnect rows shows the ⚠ errors and disables Save/Test. The config copy was byte-identical afterwards. **Not verified by me:** Test/Keep/Revert (real display changes; your call), the identify overlay on a real compositor, the tray menu, and HiDPI/keyboard walkthroughs on a real session.
+**Verified headless** (16/12/2026) with Slint's MCP debug server (`SLINT_EMIT_DEBUG_INFO=1 SLINT_MCP_PORT=9315 SLINT_BACKEND=headless cargo run -p jankykvm-gui --features slint/mcp -- --config <copy>`): all four tabs render with live data (3 USB devices, dongle ticked; the 2 monitors with their current rules; daemon stats). Picking "Turn off" for both on-disconnect rows shows the ⚠ errors and disables Save/Test. The config copy was byte-identical afterwards. **Not verified by me:** Test/Keep/Revert (real display changes; your call), the identify overlay on a real compositor, the tray menu, and HiDPI/keyboard walkthroughs on a real session.
 
 ## Windows (build step 8, untested on real hardware)
 
@@ -386,29 +390,29 @@ Everything in this section compiles for `x86_64-pc-windows-msvc` and passes clip
 ### Display backend: CCD (`QueryDisplayConfig` / `SetDisplayConfig`)
 - **Listing.** `QDC_ALL_PATHS` gives every connected *target* (monitor) and the *sources* (desktop surfaces) its GPU can drive it from. A target is on when an active path links it to a source. Two targets on one source = mirror. **Primary = the display whose source sits at (0, 0).** Refresh comes from the path; the preferred mode from `DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE`; scale is not exposed by CCD (shown as unknown).
 - **Keys match Linux.** The EDID is read from the copy Windows caches at `HKLM\SYSTEM\CurrentControlSet\Enum\DISPLAY\<model>\<instance>\Device Parameters\EDID` (readable by standard users; the path is derived from `monitorDevicePath` and validated). `core::edid` formats vendor/product/serial exactly like Mutter 50.1 does (`set_output_details_from_edid`: product-name descriptor else `0x%04x` product code; serial descriptor else `0x%08x`). So **an external monitor with a real serial gets the same `edid:…` key on Windows and Linux**, and one config works on both.
-  - Not portable: displays *without* a meaningful serial (most laptop panels) are keyed by connector, and Windows connector names are synthesised (`<technology>-<connectorInstance>`, e.g. `HDMI-1`, `eDP-1`, `DP-2`), which may not equal the Linux name. Run `dswitch config init` (or check `display list`) on each OS.
+  - Not portable: displays *without* a meaningful serial (most laptop panels) are keyed by connector, and Windows connector names are synthesised (`<technology>-<connectorInstance>`, e.g. `HDMI-1`, `eDP-1`, `DP-2`), which may not equal the Linux name. Run `jankykvm config init` (or check `display list`) on each OS.
 - **Apply is two phases, each confirmed by re-reading (3 s, or 12 s when a display wakes from off):**
-  1. *Topology*: which targets are on and which source drives each (mirror = shared source). Paths that keep the same target, source and clone group keep their exact modes. New ones are sent with `DISPLAYCONFIG_PATH_MODE_IDX_INVALID` + `SDC_ALLOW_CHANGES`, so **Windows picks the mode from its own per-monitor database** (that's how your chosen refresh rate comes back after off→on; dswitch's remembered *mode* isn't used on Windows).
+  1. *Topology*: which targets are on and which source drives each (mirror = shared source). Paths that keep the same target, source and clone group keep their exact modes. New ones are sent with `DISPLAYCONFIG_PATH_MODE_IDX_INVALID` + `SDC_ALLOW_CHANGES`, so **Windows picks the mode from its own per-monitor database** (that's how your chosen refresh rate comes back after off→on; jankyKVM's remembered *mode* isn't used on Windows).
   2. *Layout*: move the primary's source to (0, 0). The remembered arrangement is used if it is overlap-free and edge-connected; otherwise the arrangement Windows produced in phase 1 is translated. Sent exactly first; if Windows rejects it, retried with `SDC_ALLOW_CHANGES`.
   - Any failure or a read-back mismatch restores the snapshot (`QDC_ONLY_ACTIVE_PATHS`, re-applied with `SDC_USE_SUPPLIED_DISPLAY_CONFIG`).
 - **`--verify`** uses `SDC_VALIDATE` (Windows checks the config without applying it). It covers phase 1, or phase 2 when the topology doesn't change; when both are needed, phase 2 can only be planned after phase 1 really happened.
 - **Temporary, like Mutter's method 1:** no `SDC_SAVE_TO_DATABASE`. Windows' saved layout for this monitor set is untouched, so a reboot (or plugging a monitor) restores it.
 - **Mirroring across two GPUs** isn't possible with CCD (a source belongs to one adapter); the planner refuses it with a clear error.
-- `DisplaySwitch.exe /internal|/external|/extend|/clone` is a **manual fallback only**: it can't target one specific monitor, so dswitch never calls it.
+- `DisplaySwitch.exe /internal|/external|/extend|/clone` is a **manual fallback only**: it can't target one specific monitor, so jankyKVM never calls it.
 
 ### Daemon on Windows
-- **Lock gate:** `WTSQuerySessionInformationW(WTSSessionInfoEx)` → `SessionFlags`, read on every check; an unreadable state counts as locked (fail closed), as on Linux. Microsoft documents `WTS_SESSIONSTATE_LOCK`/`UNLOCK` as swapped on Windows 7 / Server 2008 R2; dswitch targets Windows 10/11.
+- **Lock gate:** `WTSQuerySessionInformationW(WTSSessionInfoEx)` → `SessionFlags`, read on every check; an unreadable state counts as locked (fail closed), as on Linux. Microsoft documents `WTS_SESSIONSTATE_LOCK`/`UNLOCK` as swapped on Windows 7 / Server 2008 R2; jankyKVM targets Windows 10/11.
 - **Sleep/resume:** `PowerRegisterSuspendResumeNotification` with a callback, the windowless form of `WM_POWERBROADCAST` (`PBT_APMSUSPEND`, `PBT_APMRESUMEAUTOMATIC`). No hidden window, no message loop.
 - **`skip_while_locked = false` (your choice on Linux):** Windows may refuse `SetDisplayConfig` while the lock screen (secure desktop) is up. If it does, that apply fails, is rolled back, and the daemon logs it; the next plug/unplug after unlocking switches normally. **Unverified**; the test script checks it. If it bites, set `skip_while_locked = true` on Windows so the change waits for unlock instead.
-- **IPC:** named pipe `\\.\pipe\dswitch-<your SID>`:
+- **IPC:** named pipe `\\.\pipe\jankykvm-<your SID>`:
   - DACL `D:P(A;;GA;;;<your SID>)`: protected; only your account can open it or create instances.
-  - One instance, created with `FILE_FLAG_FIRST_PIPE_INSTANCE`: if the name is already taken (another daemon, or a squatter), `dswitch run` fails at startup instead of sharing it. `PIPE_REJECT_REMOTE_CLIENTS`.
+  - One instance, created with `FILE_FLAG_FIRST_PIPE_INSTANCE`: if the name is already taken (another daemon, or a squatter), `jankykvm run` fails at startup instead of sharing it. `PIPE_REJECT_REMOTE_CLIENTS`.
   - Clients open it at **`SECURITY_IDENTIFICATION`** QoS, so a fake server can't impersonate them. They also **refuse to talk unless the server process runs as the same user** (`GetNamedPipeServerProcessId` → process token SID).
   - All pipe I/O is overlapped with 2 s timeouts (40 s for `reload`); on timeout the I/O is cancelled *and waited for* before buffers are released.
-- **Single instance:** `daemon.lock` in `%LOCALAPPDATA%\dswitch\data` (std `File::try_lock` = `LockFileEx`). `apply.log` and `placements.toml` live there too.
+- **Single instance:** `daemon.lock` in `%LOCALAPPDATA%\jankykvm\data` (std `File::try_lock` = `LockFileEx`). `apply.log` and `placements.toml` live there too.
 - **Metrics:** working set (RSS), handle count (`GetProcessHandleCount`, reported as `fds`), threads and child processes (ToolHelp snapshot), CPU (`GetProcessTimes`, converted to the same 10 ms ticks as Linux). Windows has no zombie processes, so `zombies` is always 0.
-- **Tray/GUI:** the same `dswitch-gui`; Slint's `SystemTrayIcon` uses the Win32 notification area directly (the spec suggested the `tray-icon` crate; Slint's built-in avoids a second tray stack and ~0 extra crates). Identify finds the monitor by name, else by desktop position (winit names Windows outputs `\\.\DISPLAY1`, not `HDMI-1`).
-- Autostart: `dswitch service install` (step 10) registers Task Scheduler at-logon tasks running `dswitchd.exe` (no console window; logs to `%LOCALAPPDATA%\dswitch\data\daemon.log`) and `dswitch-gui.exe --hidden`. See "Install / autostart".
+- **Tray/GUI:** the same `jankykvm-gui`; Slint's `SystemTrayIcon` uses the Win32 notification area directly (the spec suggested the `tray-icon` crate; Slint's built-in avoids a second tray stack and ~0 extra crates). Identify finds the monitor by name, else by desktop position (winit names Windows outputs `\\.\DISPLAY1`, not `HDMI-1`).
+- Autostart: `jankykvm service install` (step 10) registers Task Scheduler at-logon tasks running `jankykvmd.exe` (no console window; logs to `%LOCALAPPDATA%\jankykvm\data\daemon.log`) and `jankykvm-gui.exe --hidden`. See "Install / autostart".
 
 ### `unsafe`
 Windows needs FFI, so `unsafe` exists only in `display/src/windows/`, `daemon/src/win/`, `daemon/src/ipc/windows.rs`, `daemon/src/session_windows.rs` and `daemon/src/metrics_windows.rs` (each opts in with `#![allow(unsafe_code)]` against the workspace `deny`). Every block has a `// SAFETY:` comment, enforced by clippy's `undocumented_unsafe_blocks` lint (workspace-wide, so it's an error under `-D warnings`). 53 annotated sites; none elsewhere.
@@ -416,11 +420,11 @@ Windows needs FFI, so `unsafe` exists only in `display/src/windows/`, `daemon/sr
 ### Windows: test script
 For when you're at the Windows box. **Steps 5+ change your displays for real.** Run them in a PowerShell window you can see on the laptop panel, so you're never stuck on a black external screen.
 
-**0. Build** (once). Needs Rust via `rustup` with the MSVC toolchain, which requires Visual Studio Build Tools with the "Desktop development with C++" workload. Copy the `dswitch` folder over (it isn't on a remote), then:
+**0. Build** (once). Needs Rust via `rustup` with the MSVC toolchain, which requires Visual Studio Build Tools with the "Desktop development with C++" workload. Clone the repo (`git clone https://github.com/sennafaris28/jankyKVM`), then:
 ```powershell
-cd dswitch
+cd jankyKVM
 cargo build --release
-$d = ".\target\release\dswitch.exe"
+$d = ".\target\release\jankykvm.exe"
 ```
 
 **1. USB:** is the dongle seen, and does hotplug fire?
@@ -438,10 +442,10 @@ Expect `3554:f58a` in the list and a disconnect + connect pair from `watch`.
 Check:
 - one row per monitor, on/off and primary correct;
 - the mode/refresh match Settings → Display;
-- **the ASUS key is the same as on Linux** (`edid:AUS:XG27AQDMG:…`, compare with `dswitch config check` on Linux);
+- **the ASUS key is the same as on Linux** (`edid:AUS:XG27AQDMG:…`, compare with `jankykvm config check` on Linux);
 - note the laptop panel's connector name (likely `eDP-…` or `Internal-…`).
 
-**3. Config** for Windows (`config path` shows where it lives, normally `%APPDATA%\dswitch\config\config.toml`):
+**3. Config** for Windows (`config path` shows where it lives, normally `%APPDATA%\jankykvm\config\config.toml`):
 ```powershell
 & $d config path
 & $d config init --trigger 3554:f58a
@@ -483,7 +487,7 @@ Then:
 
 **10. GUI:**
 ```powershell
-.\target\release\dswitch-gui.exe
+.\target\release\jankykvm-gui.exe
 ```
 - All 4 tabs should show data.
 - Identify should put the label on the right monitor.
@@ -498,17 +502,17 @@ Then:
 & $d doctor                      # daemon running, tasks present
 ```
 Then:
-- `taskschd.msc` should show `dswitch-daemon` and `dswitch-gui` at the root, "At log on of <you>", Running.
+- `taskschd.msc` should show `jankykvm-daemon` and `jankykvm-gui` at the root, "At log on of <you>", Running.
 - No console window should be open.
 - Sign out and in: the tray icon is back, and `& $d stats` answers.
-- `& $d service uninstall`: both tasks are gone and the folder `%LOCALAPPDATA%\Programs\dswitch` is gone too (if `dswitch.exe` itself was running from there, delete the leftover folder by hand).
+- `& $d service uninstall`: both tasks are gone and the folder `%LOCALAPPDATA%\Programs\jankykvm` is gone too (if `jankykvm.exe` itself was running from there, delete the leftover folder by hand).
 - Unverified: whether a standard (non-admin) user may create an at-logon task. If `/Create` says "Access is denied", send me the message.
 
 **If the screen goes black:** see "Troubleshooting → Windows" below.
 
 **Send back:**
 - the output of steps 2 and 4;
-- `%LOCALAPPDATA%\dswitch\data\apply.log` (it has display keys and layouts, no USB serials; your monitor serial *is* in the keys, so share it privately);
+- `%LOCALAPPDATA%\jankykvm\data\apply.log` (it has display keys and layouts, no USB serials; your monitor serial *is* in the keys, so share it privately);
 - anything that errored, with the full message.
 
 ## macOS (build step 9, untested on real hardware)
@@ -524,42 +528,42 @@ Everything here compiles for `aarch64-apple-darwin` and passes clippy `-D warnin
   - vendor / model / serial numbers.
   
   **Primary = the main display = the one at (0, 0)**, the same rule as Windows. Members of the main display's mirror set are reported as primary too, like Mutter does.
-- **What macOS can't do: turn a display off.** There is no public API for it. dswitch **refuses** a profile that would `disable` a connected display, with an error that says to use `mirror:<key>` or `leave` instead. The GUI flags "Turn off" inline on macOS and blocks Save. No private SPI (`CGSConfigureDisplayEnabled` and friends) is used, and there's no `--unsafe-private-api` flag. That's your call from 17/12/2026: nothing that can break on a macOS update. The usual Mac answer to "panel off when docked" is clamshell mode (close the lid with power and an external keyboard/mouse attached).
+- **What macOS can't do: turn a display off.** There is no public API for it. jankyKVM **refuses** a profile that would `disable` a connected display, with an error that says to use `mirror:<key>` or `leave` instead. The GUI flags "Turn off" inline on macOS and blocks Save. No private SPI (`CGSConfigureDisplayEnabled` and friends) is used, and there's no `--unsafe-private-api` flag. That's your call from 17/12/2026: nothing that can break on a macOS update. The usual Mac answer to "panel off when docked" is clamshell mode (close the lid with power and an external keyboard/mouse attached).
 - **What it can do:** mirroring (`CGConfigureDisplayMirrorOfDisplay`), which display is main, and the arrangement (`CGConfigureDisplayOrigin`).
 - **Apply is two phases, each confirmed by re-reading (5 s, or 12 s when mirroring changes):**
   1. *Mirrors*: who mirrors whom. Asking to mirror a display that is itself a mirror targets its master.
   2. *Layout*: the primary goes to (0, 0). This reuses the Windows planner: the remembered arrangement if it is overlap-free and edge-connected, else the current one translated.
   
   Each phase is one `CGBeginDisplayConfiguration` … `CGCompleteDisplayConfiguration` transaction. A failed call cancels the transaction; a failure after something was committed restores the saved mirror and origin state. Exact positions aren't part of the confirm, because macOS may nudge displays to keep them edge-adjacent. On/mirror/primary are.
-- **`--verify`:** CoreGraphics has no validate-only mode. dswitch stages every call in a transaction and then cancels it. That only checks the arguments; it is weaker than Mutter's verify or Windows' `SDC_VALIDATE`, and the output says so.
+- **`--verify`:** CoreGraphics has no validate-only mode. jankyKVM stages every call in a transaction and then cancels it. That only checks the arguments; it is weaker than Mutter's verify or Windows' `SDC_VALIDATE`, and the output says so.
 - **Temporary:** committed with `kCGConfigureForSession`. Changes last until logout, and macOS' saved arrangement isn't touched.
-- **Keys are NOT portable from Linux/Windows for most external monitors.** CoreGraphics exposes only the EDID header numbers (vendor, product code, 32-bit serial), not the product-name or serial-string descriptors that Mutter's key uses. So on macOS a monitor is keyed `edid:<PNP>:0x<product>:0x<serial>`, which is Mutter's fallback format. That matches Linux only for monitors without those descriptors (rare). The ASUS will get a different key on the Mac. Without a header serial, the key falls back to the connector name: `connector:Built-in` for the panel, `connector:Display-<unit>` for others. Unit numbers can change between docks/ports. **Use a separate config on the Mac** (`dswitch config init` there). Reading the full EDID from the IORegistry would fix this, but matching registry entries to display IDs on Apple Silicon isn't something I can verify from here, so it's left out.
+- **Keys are NOT portable from Linux/Windows for most external monitors.** CoreGraphics exposes only the EDID header numbers (vendor, product code, 32-bit serial), not the product-name or serial-string descriptors that Mutter's key uses. So on macOS a monitor is keyed `edid:<PNP>:0x<product>:0x<serial>`, which is Mutter's fallback format. That matches Linux only for monitors without those descriptors (rare). The ASUS will get a different key on the Mac. Without a header serial, the key falls back to the connector name: `connector:Built-in` for the panel, `connector:Display-<unit>` for others. Unit numbers can change between docks/ports. **Use a separate config on the Mac** (`jankykvm config init` there). Reading the full EDID from the IORegistry would fix this, but matching registry entries to display IDs on Apple Silicon isn't something I can verify from here, so it's left out.
 - **No hand-rolled wrapper crate:** the ~20 CoreGraphics functions are declared in `display/src/macos/mod.rs` and linked from the system framework. The signatures were cross-checked against `core-graphics` 0.23 / `objc2-core-graphics` 0.3 (both already in the tree via winit, not used by the CLI).
 
 ### Daemon on macOS
 - **Lock gate:** `CGSessionCopyCurrentDictionary()`, read on every check. It counts as locked when `CGSSessionScreenIsLocked` is true, or when the session isn't on the console (`kCGSSessionOnConsoleKey` false, i.e. fast user switching). `CGSSessionScreenIsLocked` is a long-standing but **undocumented** key; it's absent when unlocked. No session dictionary counts as locked (fail closed).
 - **Sleep/wake:** IOKit `IORegisterForSystemPower` on its own thread parked in `CFRunLoopRun` (no polling). It acknowledges `kIOMessageCanSystemSleep` / `SystemWillSleep` with `IOAllowPowerChange` (never vetoes), and resume = `kIOMessageSystemHasPoweredOn`. The spec named `NSWorkspace` notifications; this is the documented C-level equivalent (Apple QA1340) and needs no Objective-C runtime or AppKit.
 - **IPC:** the same Unix socket code as Linux. macOS has no `XDG_RUNTIME_DIR`, so the base is `$TMPDIR` (launchd sets it per user: `/var/folders/…/T/`). It goes through the same checks: owned by us, no group/other access; never shared `/tmp`. Peer credentials aren't checked; access control is the private directory, as on Linux.
-- **Paths** (`directories` crate): config `~/Library/Application Support/dswitch/config.toml`; `daemon.lock`, `apply.log`, `placements.toml` in `~/Library/Application Support/dswitch/` too. Check with `dswitch config path`.
+- **Paths** (`directories` crate): config `~/Library/Application Support/jankykvm/config.toml`; `daemon.lock`, `apply.log`, `placements.toml` in `~/Library/Application Support/jankykvm/` too. Check with `jankykvm config path`.
 - **Metrics:**
   - RSS and threads: `proc_pidinfo(PROC_PIDTASKINFO)`.
   - FDs: `proc_pidinfo(PROC_PIDLISTFDS)`, counting the filled entries.
   - CPU: `getrusage`, in the same 10 ms ticks. Not `pti_total_*`, which is in Mach time units on Apple Silicon.
   - Children/zombies: always 0. The macOS backend spawns no processes.
-- **GUI/tray:** the same `dswitch-gui`. Slint's `SystemTrayIcon` uses the menu bar. Identify matches the monitor by name, else by position (unverified on macOS).
-- Autostart: `dswitch service install` (step 10) adds LaunchAgents `dswitch.daemon` (restarted after a crash, logs to `~/Library/Logs/dswitch/daemon.log`) and `dswitch.gui` (`--hidden`). macOS 13+ shows a "Background Items Added" notice; that's expected. See "Install / autostart".
+- **GUI/tray:** the same `jankykvm-gui`. Slint's `SystemTrayIcon` uses the menu bar. Identify matches the monitor by name, else by position (unverified on macOS).
+- Autostart: `jankykvm service install` (step 10) adds LaunchAgents `jankykvm.daemon` (restarted after a crash, logs to `~/Library/Logs/jankykvm/daemon.log`) and `jankykvm.gui` (`--hidden`). macOS 13+ shows a "Background Items Added" notice; that's expected. See "Install / autostart".
 
 ### `unsafe` on macOS
 It's only in `display/src/macos/`, `daemon/src/session_macos.rs` and `daemon/src/metrics_macos.rs`: 29 `// SAFETY:`-annotated sites, the same rule and lint as Windows.
 
 ### macOS: test script
-For when you're at a Mac. **Steps 5+ change the displays for real**, but macOS can't turn a screen off through dswitch, so the worst case is a mirror/arrangement you don't want.
+For when you're at a Mac. **Steps 5+ change the displays for real**, but macOS can't turn a screen off through jankyKVM, so the worst case is a mirror/arrangement you don't want.
 
 **0. Build.** Needs the Xcode Command Line Tools (`xcode-select --install`) and Rust via rustup:
 ```bash
-cd dswitch
+git clone https://github.com/sennafaris28/jankyKVM && cd jankyKVM
 cargo build --release
-d=./target/release/dswitch
+d=./target/release/jankykvm
 ```
 
 **1. USB:** `$d usb list` and `$d usb watch` (unplug + replug the dongle, then Ctrl+C). Expect `3554:f58a` and a disconnect + connect pair.
@@ -592,7 +596,7 @@ Expect a readable `CGConfigureDisplay…` plan and "verified by backend" with th
 
 **9. Sleep:** with the daemon running, sleep the Mac for ~30 s, then wake it. The log should show sleep + resume, then the hold-off.
 
-**10. GUI:** `./target/release/dswitch-gui`. Check:
+**10. GUI:** `./target/release/jankykvm-gui`. Check:
 - the tabs show data;
 - "Turn off" shows the macOS error;
 - Identify lands on the right screen;
@@ -604,20 +608,20 @@ Expect a readable `CGConfigureDisplay…` plan and "verified by backend" with th
 $d service install --dry-run
 $d service install
 $d doctor
-launchctl print gui/$(id -u)/dswitch.daemon | head -20
+launchctl print gui/$(id -u)/jankykvm.daemon | head -20
 ```
 Log out and in: the menu-bar icon should come back and `$d stats` should answer. Then `$d service uninstall`: both plists are gone and `launchctl print` errors.
 
-**Send back:** the output of steps 2 and 4, `~/Library/Application Support/dswitch/apply.log` (has monitor keys, so share it privately), and anything that errored.
+**Send back:** the output of steps 2 and 4, `~/Library/Application Support/jankykvm/apply.log` (has monitor keys, so share it privately), and anything that errored.
 
-## Install / autostart (`dswitch service`)
+## Install / autostart (`jankykvm service`)
 
 ```bash
-cargo build --release                                   # builds dswitch, dswitchd, dswitch-gui
-./target/release/dswitch service install --dry-run      # every file (with contents) and command, nothing changed
-./target/release/dswitch service install                # copy binaries + register + start now
-./target/release/dswitch doctor                         # USB, display backend, config, daemon, autostart
-./target/release/dswitch service uninstall [--purge]    # stop + remove all of it (--purge: config + state too)
+cargo build --release                                   # builds jankykvm, jankykvmd, jankykvm-gui
+./target/release/jankykvm service install --dry-run      # every file (with contents) and command, nothing changed
+./target/release/jankykvm service install                # copy binaries + register + start now
+./target/release/jankykvm doctor                         # USB, display backend, config, daemon, autostart
+./target/release/jankykvm service uninstall [--purge]    # stop + remove all of it (--purge: config + state too)
 ```
 Options: `--no-gui` installs only the daemon. A global `--config PATH` is baked into the service command lines.
 
@@ -625,17 +629,17 @@ Why a Rust subcommand instead of the shell "install script" the spec describes: 
 
 | | Daemon | Tray icon at login | Binaries copied to |
 |---|---|---|---|
-| Linux | systemd **user** unit `~/.config/systemd/user/dswitch.service`: `WantedBy`/`PartOf=graphical-session.target`, `Restart=on-failure` (3 tries / 2 min). Install runs `daemon-reload` → `enable` → `restart` (restart, so a new binary is picked up). Logs: `journalctl --user -u dswitch`. | XDG autostart `~/.config/autostart/dswitch-gui.desktop` → `dswitch-gui --hidden` (it shows in GNOME's startup apps, where you can toggle it) | `~/.local/bin` (`$XDG_BIN_HOME`) |
-| macOS | LaunchAgent `~/Library/LaunchAgents/dswitch.daemon.plist` (`launchctl bootout` + `bootstrap gui/<uid>`), `KeepAlive` only after a failed exit, Aqua sessions only. Logs: `~/Library/Logs/dswitch/daemon.log`. | LaunchAgent `dswitch.gui.plist` | `~/Library/Application Support/dswitch/bin` |
-| Windows | Task Scheduler task `dswitch-daemon`: at logon of *you* (by SID), interactive token, least privilege, no time limit (`PT0S`; the default 72 h would kill it), not stopped on battery, 3 restarts on failure. Runs `dswitchd.exe`: GUI subsystem, so **no console window**; logs to `%LOCALAPPDATA%\dswitch\data\daemon.log` (rotated at 1 MiB). Never SYSTEM: display changes need your session. | Task `dswitch-gui` → `dswitch-gui.exe --hidden` (also GUI subsystem now) | `%LOCALAPPDATA%\Programs\dswitch` |
+| Linux | systemd **user** unit `~/.config/systemd/user/jankykvm.service`: `WantedBy`/`PartOf=graphical-session.target`, `Restart=on-failure` (3 tries / 2 min). Install runs `daemon-reload` → `enable` → `restart` (restart, so a new binary is picked up). Logs: `journalctl --user -u jankykvm`. | XDG autostart `~/.config/autostart/jankykvm-gui.desktop` → `jankykvm-gui --hidden` (it shows in GNOME's startup apps, where you can toggle it) | `~/.local/bin` (`$XDG_BIN_HOME`) |
+| macOS | LaunchAgent `~/Library/LaunchAgents/jankykvm.daemon.plist` (`launchctl bootout` + `bootstrap gui/<uid>`), `KeepAlive` only after a failed exit, Aqua sessions only. Logs: `~/Library/Logs/jankykvm/daemon.log`. | LaunchAgent `jankykvm.gui.plist` | `~/Library/Application Support/jankykvm/bin` |
+| Windows | Task Scheduler task `jankykvm-daemon`: at logon of *you* (by SID), interactive token, least privilege, no time limit (`PT0S`; the default 72 h would kill it), not stopped on battery, 3 restarts on failure. Runs `jankykvmd.exe`: GUI subsystem, so **no console window**; logs to `%LOCALAPPDATA%\jankykvm\data\daemon.log` (rotated at 1 MiB). Never SYSTEM: display changes need your session. | Task `jankykvm-gui` → `jankykvm-gui.exe --hidden` (also GUI subsystem now) | `%LOCALAPPDATA%\Programs\jankykvm` |
 
 How install protects itself:
 - `systemctl` / `launchctl` / `schtasks` are absolute paths (`%SystemRoot%\System32` on Windows) and are called with argument arrays. On Unix they must be root-owned and not group/world-writable, or install refuses to run them.
 - Paths that go into unit/desktop/task files are **refused, not escaped**, if they contain anything beyond letters, digits, space and `/._-+@` (Windows: also `\:()`). So `%`, `$`, quotes and newlines can't change what systemd or the desktop launches. Plist/XML values are XML-escaped.
 - The install dir must be owned by you. If it's group/other-writable, it must sit under a directory of yours that others can't enter. Ubuntu's default `~/.local/bin` is 0775 with a private group, under a 0700 `~/.local`, and passes for that reason.
 - Binaries are copied via temp file + rename. That also works while the old daemon/tray is running (Windows: the old `.exe` is renamed out of the way).
-- Install refuses to proceed if the config doesn't load (the service would just crash-loop). It warns if a daemon is already running, e.g. a `dswitch run` in a terminal, which you should stop first.
-- Uninstall carries on past individual failures, so one locked file doesn't leave a half-removed service. `--purge` only deletes directories named `dswitch` (or directly inside one).
+- Install refuses to proceed if the config doesn't load (the service would just crash-loop). It warns if a daemon is already running, e.g. a `jankykvm run` in a terminal, which you should stop first.
+- Uninstall carries on past individual failures, so one locked file doesn't leave a half-removed service. `--purge` only deletes directories named `jankykvm` (or directly inside one).
 
 GUI `--hidden`: starts in the tray without opening the window. With no tray host (GNOME without the AppIndicator extension) it exits instead, since an invisible window would be unreachable.
 
@@ -653,35 +657,35 @@ Verified here (Linux, 17/12/2026):
 
 Try these in order:
 
-0. **If the daemon did it:** stop it first so it doesn't switch again. Press Ctrl+C in its terminal, `systemctl --user stop dswitch` if it's installed as a service, or `pkill -x dswitch` from a text console. It never reverts on its own once a switch was confirmed.
-1. **Do nothing for 30 s.** If you ran `dswitch display apply` from a terminal, the prompt reverts automatically.
+0. **If the daemon did it:** stop it first so it doesn't switch again. Press Ctrl+C in its terminal, `systemctl --user stop jankykvm` if it's installed as a service, or `pkill -x jankykvm` from a text console. It never reverts on its own once a switch was confirmed.
+1. **Do nothing for 30 s.** If you ran `jankykvm display apply` from a terminal, the prompt reverts automatically.
 2. **Super+P**, or the laptop's display key (`XF86Display`). This is GNOME's built-in display switcher; the binding here is `org.gnome.mutter.keybindings switch-monitor = ['<Super>p', 'XF86Display']`. Press it repeatedly to cycle through Mirror / Join / External only / Built-in only.
 3. **Unplug the external monitor's cable.** Mutter reconfigures on hotplug and falls back to the screen that's still connected.
 4. **Switch to a text console**: Ctrl+Alt+F3, log in, then:
    ```bash
    export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-   ~/claudia/dswitch/target/release/dswitch display apply on_disconnect --yes
+   ~/claudia/jankykvm/target/release/jankykvm display apply on_disconnect --yes
    ```
    Then Ctrl+Alt+F2 (or F1) to get back to the graphical session.
-5. **Log out and back in.** dswitch only applies *temporary* configs. Your saved layout in `~/.config/monitors.xml` is never modified, so a fresh login restores it.
+5. **Log out and back in.** jankyKVM only applies *temporary* configs. Your saved layout in `~/.config/monitors.xml` is never modified, so a fresh login restores it.
 
 ### Windows
-1. **Do nothing for 30 s** if you ran `dswitch display apply` yourself: the prompt reverts automatically.
+1. **Do nothing for 30 s** if you ran `jankykvm display apply` yourself: the prompt reverts automatically.
 2. **Win+P**: the projection menu (PC screen only / Duplicate / Extend / Second screen only). It works without seeing it: Win+P, then the arrow keys and Enter. "PC screen only" brings the laptop panel back.
 3. **Win+Ctrl+Shift+B** restarts the graphics driver (the screen blinks), which often wakes a stuck output.
 4. **Unplug the external monitor's cable.** Windows reapplies its saved layout for the remaining monitors.
-5. **Reboot / sign out and in.** dswitch never saves to the Windows display database (`SDC_SAVE_TO_DATABASE` is never used), so Windows' own layout comes back.
+5. **Reboot / sign out and in.** jankyKVM never saves to the Windows display database (`SDC_SAVE_TO_DATABASE` is never used), so Windows' own layout comes back.
 
-If the daemon caused it, stop it first: Ctrl+C in its window, or `taskkill /im dswitch.exe` (installed service: `schtasks /End /TN dswitch-daemon`, or `taskkill /im dswitchd.exe`).
+If the daemon caused it, stop it first: Ctrl+C in its window, or `taskkill /im jankykvm.exe` (installed service: `schtasks /End /TN jankykvm-daemon`, or `taskkill /im jankykvmd.exe`).
 
 ### macOS
-dswitch can't turn a Mac display off, so "black" here means an unwanted mirror or arrangement, or a display that didn't wake.
-1. **Do nothing for 30 s** if you ran `dswitch display apply` yourself: the prompt reverts automatically.
+jankyKVM can't turn a Mac display off, so "black" here means an unwanted mirror or arrangement, or a display that didn't wake.
+1. **Do nothing for 30 s** if you ran `jankykvm display apply` yourself: the prompt reverts automatically.
 2. **Cmd+Brightness Down** toggles video mirroring (Apple's documented shortcut, support.apple.com/en-us/102650).
 3. **Unplug the external monitor's cable.** macOS rearranges onto the remaining display.
 4. **Log out and back in.** Changes are `kCGConfigureForSession`, so a new login restores macOS' saved arrangement.
 
-If the daemon caused it, stop it first: Ctrl+C in its terminal, or `pkill -x dswitch` (installed service: `launchctl bootout gui/$(id -u)/dswitch.daemon`, since KeepAlive would otherwise restart it after a kill that counts as a failure).
+If the daemon caused it, stop it first: Ctrl+C in its terminal, or `pkill -x jankykvm` (installed service: `launchctl bootout gui/$(id -u)/jankykvm.daemon`, since KeepAlive would otherwise restart it after a kill that counts as a failure).
 
 ## Security notes
 
@@ -690,7 +694,7 @@ If the daemon caused it, stop it first: Ctrl+C in its terminal, or `pkill -x dsw
 - `unsafe_code = "deny"` is set workspace-wide. The only exceptions are the Windows and macOS FFI modules, where every `unsafe` block carries a `// SAFETY:` comment (clippy `undocumented_unsafe_blocks` enforces it). See "Windows → unsafe" and "macOS → unsafe on macOS".
 - EDID bytes come from the monitor (attacker-controlled). `core::edid` never indexes past the buffer and rejects non-printable descriptor text (falling back to the numeric form). The registry path built from `monitorDevicePath` only accepts `DISPLAY` paths with `[A-Za-z0-9&_-]` parts.
 - Daemon IPC: a per-user 0700 directory in `$XDG_RUNTIME_DIR` (macOS: `$TMPDIR`, same ownership/mode checks) with a 0600 socket, two payload-free commands, and capped requests (see "IPC, single instance"). Windows: a named pipe with a user-only protected DACL, first-instance squatting check, `SECURITY_IDENTIFICATION` clients and a server-SID check (see "Windows → Daemon on Windows").
-- State files (`apply.log`, `placements.toml`) are created 0600 in `~/.local/state/dswitch`. They contain display keys and layouts, no USB serials.
+- State files (`apply.log`, `placements.toml`) are created 0600 in `~/.local/state/jankykvm`. They contain display keys and layouts, no USB serials.
 
 ## Dependencies
 
@@ -706,7 +710,7 @@ If the daemon caused it, stop it first: Ctrl+C in its terminal, or `pkill -x dsw
 | `directories` 6 | Per-user config and state dirs on all three OSes (required by the spec); the CLI also uses it for the install dirs (already in the tree via `core`) |
 | `windows-sys` 0.61 (Windows only) | CCD display API, registry (EDID), WTS lock state, power notifications, named pipes, process metrics. It's the **same version nusb already pulls in on Windows**, so step 8 added **no new crate** (Cargo.lock: 581 before and after). Chosen over the `windows` crate the spec names: same Microsoft bindings, raw and lighter, and already in the tree. |
 | `libc` 0.2, `core-foundation-sys` 0.8, `io-kit-sys` 0.5 (macOS only, daemon) | `proc_pidinfo`/`getrusage` metrics; CFDictionary/CFRunLoop for the lock probe and power thread; IOKit notification-port types. **All three were already in the macOS tree** (via `directories` and nusb), so step 9 added **no new crate**: Cargo.lock gained only 3 dependency edges, no packages. CoreGraphics and the two IOKit power functions are hand-declared. |
-| `slint` =1.19.1 + `slint-build` (GUI only) | The GUI toolkit required by the spec. Brings ~360 transitive crates (winit, AccessKit, FemtoVG, fontique/parley, ksni…), so the `dswitch` CLI/daemon binary stays at ~110 and doesn't link any of it. |
+| `slint` =1.19.1 + `slint-build` (GUI only) | The GUI toolkit required by the spec. Brings ~360 transitive crates (winit, AccessKit, FemtoVG, fontique/parley, ksni…), so the `jankykvm` CLI/daemon binary stays at ~110 and doesn't link any of it. |
 
 The daemon added **no new crates**. Single-instance locking uses std `File::try_lock`, the IPC is std `UnixListener`, and the event loop is std threads + `mpsc`. `signal-hook` was considered for Ctrl+C handling and isn't needed: being killed mid-wait leaves either the old or the confirmed new layout, and the lock and socket are cleaned up on the next start.
 
@@ -715,21 +719,21 @@ The daemon added **no new crates**. Single-instance locking uses std `File::try_
 | OS / desktop | `usb list` | `usb watch` | `display list` | `display apply` | `run` (daemon) |
 |---|---|---|---|---|---|
 | Linux: Ubuntu 26.04, GNOME 50.1 Wayland | Tested | Tested (live replug confirmed by the owner) | Tested. Matches Mutter `GetCurrentState` and `~/.config/monitors.xml`. | `--dry-run` tested. `--verify` (forward + rollback) accepted by live Mutter for panel-only, external-only and mirror plans. Real apply tested by the owner (on_disconnect + on_connect, keep and revert), after fixing the stale-primary bug. | Unit-tested gates and concurrency. Live smoke test with a never-matching trigger: startup, lock gate read, sleep subscription, IPC `stats`/`reload`/unknown command, second instance refused, 0 idle CPU. **Not yet run with the real dongle**, and suspend/lock not exercised live. `service install`: dry-run + unit/desktop validators only. |
-| Linux GUI (`dswitch-gui`), GNOME 50.1 | Headless (Slint MCP): all tabs, live USB + monitor data, validation, no writes. On the real desktop: **owner to test** (window, tray, Identify, Test/Keep/Revert, Save → reload). |
+| Linux GUI (`jankykvm-gui`), GNOME 50.1 | Headless (Slint MCP): all tabs, live USB + monitor data, validation, no writes. On the real desktop: **owner to test** (window, tray, Identify, Test/Keep/Revert, Save → reload). |
 | Linux: KDE / wlroots / X11 | Same code as GNOME | Same code as GNOME | Detected, but no backend yet | No backend yet | Exits: no backend |
 | Windows 10/11 | nusb (cross-checked only) | Untested | Implemented (CCD), **untested on hardware** | Implemented (CCD, two-phase + rollback; `--verify` = `SDC_VALIDATE`), **untested** | Implemented (WTS lock, power notifications, named pipe, metrics), **untested**. All of it: `cargo clippy --target x86_64-pc-windows-msvc -D warnings` clean; planner/EDID unit-tested on Linux. |
 | macOS (Apple Silicon) | nusb (cross-checked only) | Untested | Implemented (CoreGraphics), **untested on hardware** | Implemented (mirror + arrangement, two-phase + rollback; `disable` refused; `--verify` = stage + cancel), **untested** | Implemented (CGSession lock, IOKit power, `$TMPDIR` socket, libproc metrics), **untested**. All of it: `cargo clippy --target aarch64-apple-darwin -D warnings` clean; planner unit-tested on Linux. Intel Macs not compile-checked. |
 
 ## Licensing
 
-dswitch itself is **MIT OR Apache-2.0**.
+jankyKVM itself is **MIT OR Apache-2.0**.
 
-`dswitch-gui` links **Slint**, used under the **Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0** (`LicenseRef-Slint-Royalty-free-2.0`; full text in the Slint crates' `LICENSES/` folder and at https://slint.dev/terms-and-conditions). Re-read on 16/12/2026. How dswitch fits it:
-- §1 covers distributing "Desktop Applications": dswitch-gui is one. ✓
-- §2(a) requires the `AboutSlint` widget (or the web badge) in an About screen "accessible from the top level menu". It's on the **About** tab and in the tray menu ("About dswitch"). ✓
-- §3 restrictions: don't distribute Slint on its own or as a toolkit, don't expose Slint APIs to third parties, no embedded-device use, keep the copyright notices. dswitch does none of those. ✓
-- It doesn't restrict the license of our own code, so dswitch stays MIT/Apache. The *combined* `dswitch-gui` binary carries Slint's terms on top. The `dswitch` CLI/daemon binary contains no Slint.
+`jankykvm-gui` links **Slint**, used under the **Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0** (`LicenseRef-Slint-Royalty-free-2.0`; full text in the Slint crates' `LICENSES/` folder and at https://slint.dev/terms-and-conditions). Re-read on 16/12/2026. How jankyKVM fits it:
+- §1 covers distributing "Desktop Applications": jankykvm-gui is one. ✓
+- §2(a) requires the `AboutSlint` widget (or the web badge) in an About screen "accessible from the top level menu". It's on the **About** tab and in the tray menu ("About jankyKVM"). ✓
+- §3 restrictions: don't distribute Slint on its own or as a toolkit, don't expose Slint APIs to third parties, no embedded-device use, keep the copyright notices. jankyKVM does none of those. ✓
+- It doesn't restrict the license of our own code, so jankyKVM stays MIT/Apache. The *combined* `jankykvm-gui` binary carries Slint's terms on top. The `jankykvm` CLI/daemon binary contains no Slint.
 
-**No conflict found.** One thing to watch: the royalty-free grant covers *desktop* apps; if dswitch ever targets an embedded device, that would need Slint's paid license.
+**No conflict found.** One thing to watch: the royalty-free grant covers *desktop* apps; if jankyKVM ever targets an embedded device, that would need Slint's paid license.
 
 Other notable licenses in the tree are listed under "Supply chain" (MPL-2.0 `option-ext`, BSL-1.0, ISC, BSD-3-Clause).

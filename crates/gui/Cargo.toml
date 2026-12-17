@@ -1,6 +1,6 @@
 [package]
-name = "dswitch-gui"
-description = "dswitch settings window (Slint) + tray"
+name = "jankykvm-gui"
+description = "jankykvm settings window (Slint) + tray"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,14 +8,14 @@ rust-version.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "dswitch-gui"
+name = "jankykvm-gui"
 path = "src/main.rs"
 
 [dependencies]
-dswitch-core = { path = "../core" }
-dswitch-usb = { path = "../usb" }
-dswitch-display = { path = "../display" }
-dswitch-daemon = { path = "../daemon" }
+jankykvm-core = { path = "../core" }
+jankykvm-usb = { path = "../usb" }
+jankykvm-display = { path = "../display" }
+jankykvm-daemon = { path = "../daemon" }
 # Pinned exactly: `unstable-winit-030` (identify overlay) has no semver guarantee.
 # Features: winit backend; FemtoVG (GPU) + software renderer (fallback), no Skia;
 # accessibility (AT-SPI, keyboard/screen readers); system-tray (ksni on Linux).

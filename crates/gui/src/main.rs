@@ -1,4 +1,4 @@
-//! `dswitch-gui`: settings window + tray icon.
+//! `jankykvm-gui`: settings window + tray icon.
 //!
 //! Process model (spec): a separate process from the daemon. It edits the
 //! config file, writes it atomically, and asks the daemon to `reload` over the
@@ -22,9 +22,9 @@ mod worker;
 
 slint::include_modules!();
 
-use dswitch_core::config::{Config, Event, Safety, Trigger, Watchdog};
-use dswitch_core::display::Display;
-use dswitch_core::usb::{UsbDevice, UsbEvent};
+use jankykvm_core::config::{Config, Event, Safety, Trigger, Watchdog};
+use jankykvm_core::display::Display;
+use jankykvm_core::usb::{UsbDevice, UsbEvent};
 use model::{DevRow, MonRow, Op};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
@@ -201,7 +201,7 @@ impl App {
             self.ui().set_usb_identify_text(
                 format!(
                     "Just reconnected: {} ({}). It's highlighted below; tick it to use it as the trigger.",
-                    dswitch_core::usb::sanitize_for_terminal(&d.display_name(), 60),
+                    jankykvm_core::usb::sanitize_for_terminal(&d.display_name(), 60),
                     d.vid_pid()
                 )
                 .into(),
@@ -385,7 +385,7 @@ impl App {
         self.refresh_all();
         self.banner(BannerKind::Info, "Saved. Asking the daemon to reload…");
         std::thread::spawn(|| {
-            let r = dswitch_daemon::ipc::request("reload");
+            let r = jankykvm_daemon::ipc::request("reload");
             post(move |a| {
                 match r {
                 Ok(line) if line.contains("\"ok\":true") => {
@@ -393,11 +393,11 @@ impl App {
                 }
                 Ok(line) => a.banner(
                     BannerKind::Error,
-                    format!("Saved, but the daemon refused the reload: {}", dswitch_core::usb::sanitize_for_terminal(&line, 200)),
+                    format!("Saved, but the daemon refused the reload: {}", jankykvm_core::usb::sanitize_for_terminal(&line, 200)),
                 ),
                 Err(e) => a.banner(
                     BannerKind::Info,
-                    format!("Saved. The daemon isn't running ({}); it'll read the config when it starts.", dswitch_core::usb::sanitize_for_terminal(&e, 150)),
+                    format!("Saved. The daemon isn't running ({}); it'll read the config when it starts.", jankykvm_core::usb::sanitize_for_terminal(&e, 150)),
                 ),
             }
             });
@@ -476,7 +476,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--hidden" => hidden = true,
             "-h" | "--help" => {
                 println!(
-                    "dswitch-gui [--config PATH] [--hidden]\nSettings window for dswitch (tray icon included).\n--hidden: start in the tray only (login autostart)."
+                    "jankykvm-gui [--config PATH] [--hidden]\nSettings window for jankykvm (tray icon included).\n--hidden: start in the tray only (login autostart)."
                 );
                 return Ok(());
             }
@@ -484,7 +484,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let cfg_path = cfg_path
-        .or_else(dswitch_core::config::default_path)
+        .or_else(jankykvm_core::config::default_path)
         .ok_or("can't find the config directory")?;
 
     let window = AppWindow::new()?;
@@ -503,22 +503,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tray_ok = tray_host_present();
     if hidden && !tray_ok {
         eprintln!(
-            "dswitch-gui: --hidden but no tray host (GNOME: AppIndicator extension); not starting"
+            "jankykvm-gui: --hidden but no tray host (GNOME: AppIndicator extension); not starting"
         );
         return Ok(());
     }
     let visible = Arc::new(AtomicBool::new(!hidden));
 
     // USB: live list from the same watcher the daemon uses.
-    let usb = dswitch_usb::NusbWatcher::new().map_err(|e| e.to_string())?;
+    let usb = jankykvm_usb::NusbWatcher::new().map_err(|e| e.to_string())?;
     let devices = {
-        use dswitch_usb::UsbWatcher;
+        use jankykvm_usb::UsbWatcher;
         usb.devices()
     };
     std::thread::Builder::new()
         .name("usb".into())
         .spawn(move || {
-            use dswitch_usb::UsbWatcher;
+            use jankykvm_usb::UsbWatcher;
             let mut usb = usb;
             while let Ok(Some(ev)) = usb.next_event() {
                 let devs = usb.devices();

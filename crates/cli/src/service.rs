@@ -1,11 +1,11 @@
-//! `dswitch service install | uninstall`: per-user autostart for the daemon
+//! `jankykvm service install | uninstall`: per-user autostart for the daemon
 //! and the tray icon, on all three OSes.
 //!
-//! | OS | daemon | tray (`dswitch-gui --hidden`) |
+//! | OS | daemon | tray (`jankykvm-gui --hidden`) |
 //! |---|---|---|
-//! | Linux | systemd user unit `dswitch.service` (`daemon-reload` + `enable` + `restart`) | XDG autostart `dswitch-gui.desktop` |
-//! | macOS | LaunchAgent `dswitch.daemon` (`launchctl bootstrap gui/<uid>`) | LaunchAgent `dswitch.gui` |
-//! | Windows | Task Scheduler at-logon task `dswitch-daemon` running `dswitchd.exe` (no console) | task `dswitch-gui` |
+//! | Linux | systemd user unit `jankykvm.service` (`daemon-reload` + `enable` + `restart`) | XDG autostart `jankykvm-gui.desktop` |
+//! | macOS | LaunchAgent `jankykvm.daemon` (`launchctl bootstrap gui/<uid>`) | LaunchAgent `jankykvm.gui` |
+//! | Windows | Task Scheduler at-logon task `jankykvm-daemon` running `jankykvmd.exe` (no console) | task `jankykvm-gui` |
 //!
 //! Nothing here runs as root/admin or as SYSTEM: display changes must happen
 //! in the user's own session.
@@ -17,8 +17,8 @@
 //! system-owned and not writable by others, called with argument arrays.
 //!
 //! Binaries are copied to a per-user directory first (Linux `~/.local/bin`,
-//! macOS `~/Library/Application Support/dswitch/bin`, Windows
-//! `%LOCALAPPDATA%\Programs\dswitch`), so the service never points into a
+//! macOS `~/Library/Application Support/jankykvm/bin`, Windows
+//! `%LOCALAPPDATA%\Programs\jankykvm`), so the service never points into a
 //! build tree. Copies go through a temp file + rename, which also works while
 //! the old binary is running.
 
@@ -44,15 +44,15 @@ pub struct Env {
     pub config_home: PathBuf,
     /// Where binaries are installed.
     pub bin_dir: PathBuf,
-    /// The running `dswitch` binary.
+    /// The running `jankykvm` binary.
     pub exe: PathBuf,
-    /// `dswitch-gui` next to it, if built.
+    /// `jankykvm-gui` next to it, if built.
     pub gui: Option<PathBuf>,
-    /// `dswitchd` next to it, if built (required on Windows).
+    /// `jankykvmd` next to it, if built (required on Windows).
     pub daemon: Option<PathBuf>,
-    /// `--config` passed to `dswitch`, baked into the service command line.
+    /// `--config` passed to `jankykvm`, baked into the service command line.
     pub config: Option<PathBuf>,
-    /// dswitch's own config dir and state dir (for `--purge`).
+    /// jankykvm's own config dir and state dir (for `--purge`).
     pub config_dir: Option<PathBuf>,
     pub state_dir: Option<PathBuf>,
     /// macOS: our uid (for `gui/<uid>`).
@@ -78,7 +78,7 @@ pub enum Step {
         contents: Vec<u8>,
     },
     Remove(PathBuf),
-    /// Remove a whole directory (`--purge` only; must end in a `dswitch`
+    /// Remove a whole directory (`--purge` only; must end in a `jankykvm`
     /// path component).
     RemoveDir(PathBuf),
     Run {
@@ -118,12 +118,12 @@ impl fmt::Display for Step {
     }
 }
 
-pub const UNIT: &str = "dswitch.service";
-pub const DESKTOP: &str = "dswitch-gui.desktop";
-pub const MAC_DAEMON: &str = "dswitch.daemon";
-pub const MAC_GUI: &str = "dswitch.gui";
-pub const WIN_DAEMON: &str = "dswitch-daemon";
-pub const WIN_GUI: &str = "dswitch-gui";
+pub const UNIT: &str = "jankykvm.service";
+pub const DESKTOP: &str = "jankykvm-gui.desktop";
+pub const MAC_DAEMON: &str = "jankykvm.daemon";
+pub const MAC_GUI: &str = "jankykvm.gui";
+pub const WIN_DAEMON: &str = "jankykvm-daemon";
+pub const WIN_GUI: &str = "jankykvm-gui";
 
 fn exe_name(os: Os, base: &str) -> String {
     if os == Os::Windows {
@@ -193,9 +193,9 @@ pub fn systemd_unit(exe: &Path, config: &[String]) -> Result<String, String> {
         cmd += &quoted(a);
     }
     Ok(format!(
-        "# Installed by `dswitch service install`; removed by `dswitch service uninstall`.
+        "# Installed by `jankykvm service install`; removed by `jankykvm service uninstall`.
 [Unit]
-Description=dswitch: USB-triggered display switcher
+Description=jankyKVM: USB-triggered display switcher
 # Needs the graphical session (Mutter D-Bus); stops with it at logout.
 After=graphical-session.target
 PartOf=graphical-session.target
@@ -225,8 +225,8 @@ pub fn desktop_entry(gui: &Path, config: &[String]) -> Result<String, String> {
     Ok(format!(
         "[Desktop Entry]
 Type=Application
-Name=dswitch tray
-Comment=dswitch settings and tray icon (installed by dswitch service install)
+Name=jankyKVM tray
+Comment=jankyKVM settings and tray icon (installed by jankykvm service install)
 Exec={cmd}
 Icon=video-display
 Terminal=false
@@ -284,7 +284,7 @@ pub fn task_xml(sid: &str, command: &str, args: &str, restart: bool, what: &str)
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>{what} (installed by dswitch service install)</Description>
+    <Description>{what} (installed by jankykvm service install)</Description>
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>
@@ -382,7 +382,7 @@ pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
     let cfg = config_args(env)?;
     let gui_src = if gui {
         Some(env.gui.clone().ok_or(
-            "dswitch-gui isn't built next to this binary (cargo build --release builds it); or use --no-gui",
+            "jankykvm-gui isn't built next to this binary (cargo build --release builds it); or use --no-gui",
         )?)
     } else {
         None
@@ -391,7 +391,7 @@ pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
     match env.os {
         Os::Linux => {
             let sc = tool(env, "systemctl")?;
-            let (s, exe) = copy(env, &env.exe, "dswitch");
+            let (s, exe) = copy(env, &env.exe, "jankykvm");
             steps.push(s);
             let unit_dir = env.config_home.join("systemd").join("user");
             steps.push(Step::Mkdir(unit_dir.clone()));
@@ -400,7 +400,7 @@ pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
                 contents: systemd_unit(&exe, &cfg)?.into_bytes(),
             });
             if let Some(g) = &gui_src {
-                let (s, gexe) = copy(env, g, "dswitch-gui");
+                let (s, gexe) = copy(env, g, "jankykvm-gui");
                 steps.push(s);
                 let dir = env.config_home.join("autostart");
                 steps.push(Step::Mkdir(dir.clone()));
@@ -420,7 +420,7 @@ pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
             let uid = env.uid.ok_or("unknown uid")?;
             let domain = format!("gui/{uid}");
             let agents = env.home.join("Library").join("LaunchAgents");
-            let logs = env.home.join("Library").join("Logs").join("dswitch");
+            let logs = env.home.join("Library").join("Logs").join("jankykvm");
             // Stop what's running before replacing it.
             steps.push(run(
                 &lc,
@@ -430,7 +430,7 @@ pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
             if gui {
                 steps.push(run(&lc, &["bootout", &format!("{domain}/{MAC_GUI}")], true));
             }
-            let (s, exe) = copy(env, &env.exe, "dswitch");
+            let (s, exe) = copy(env, &env.exe, "jankykvm");
             steps.push(s);
             steps.push(Step::Mkdir(agents.clone()));
             steps.push(Step::Mkdir(logs.clone()));
@@ -448,7 +448,7 @@ pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
                 false,
             )];
             if let Some(g) = &gui_src {
-                let (s, gexe) = copy(env, g, "dswitch-gui");
+                let (s, gexe) = copy(env, g, "jankykvm-gui");
                 steps.push(s);
                 let mut args = vec![plain_path(env.os, &gexe)?];
                 args.extend(cfg.iter().cloned());
@@ -472,15 +472,15 @@ pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
             let sid = env.sid.as_deref().ok_or("unknown user SID")?;
             let state = env.state_dir.as_ref().ok_or("no state dir")?;
             let daemon = env.daemon.as_ref().ok_or(
-                "dswitchd.exe isn't built next to this binary (cargo build --release builds it)",
+                "jankykvmd.exe isn't built next to this binary (cargo build --release builds it)",
             )?;
             steps.push(run(&st, &["/End", "/TN", WIN_DAEMON], true));
             if gui {
                 steps.push(run(&st, &["/End", "/TN", WIN_GUI], true));
             }
-            let (s, _) = copy(env, &env.exe, "dswitch");
+            let (s, _) = copy(env, &env.exe, "jankykvm");
             steps.push(s);
-            let (s, dexe) = copy(env, daemon, "dswitchd");
+            let (s, dexe) = copy(env, daemon, "jankykvmd");
             steps.push(s);
             steps.push(Step::Mkdir(state.clone()));
             let mut tasks = vec![(
@@ -490,11 +490,11 @@ pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
                     &plain_path(env.os, &dexe)?,
                     &win_args(&cfg, &[]),
                     true,
-                    "dswitch daemon",
+                    "jankyKVM daemon",
                 ),
             )];
             if let Some(g) = &gui_src {
-                let (s, gexe) = copy(env, g, "dswitch-gui");
+                let (s, gexe) = copy(env, g, "jankykvm-gui");
                 steps.push(s);
                 tasks.push((
                     WIN_GUI,
@@ -503,7 +503,7 @@ pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
                         &plain_path(env.os, &gexe)?,
                         &win_args(&cfg, &["--hidden"]),
                         false,
-                        "dswitch tray icon",
+                        "jankyKVM tray icon",
                     ),
                 ));
             }
@@ -537,8 +537,8 @@ pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
 pub fn plan_uninstall(env: &Env, purge: bool) -> Result<Vec<Step>, String> {
     let mut steps = vec![];
     let bins: &[&str] = match env.os {
-        Os::Windows => &["dswitch", "dswitchd", "dswitch-gui"],
-        _ => &["dswitch", "dswitch-gui"],
+        Os::Windows => &["jankykvm", "jankykvmd", "jankykvm-gui"],
+        _ => &["jankykvm", "jankykvm-gui"],
     };
     match env.os {
         Os::Linux => {
@@ -563,7 +563,7 @@ pub fn plan_uninstall(env: &Env, purge: bool) -> Result<Vec<Step>, String> {
             }
             if purge {
                 steps.push(Step::RemoveDir(
-                    env.home.join("Library").join("Logs").join("dswitch"),
+                    env.home.join("Library").join("Logs").join("jankykvm"),
                 ));
             }
         }
@@ -622,8 +622,8 @@ impl Env {
                 .executable_dir()
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| home.join(".local").join("bin")),
-            Os::Mac => base.data_dir().join("dswitch").join("bin"),
-            Os::Windows => base.data_local_dir().join("Programs").join("dswitch"),
+            Os::Mac => base.data_dir().join("jankykvm").join("bin"),
+            Os::Windows => base.data_local_dir().join("Programs").join("jankykvm"),
         };
         let config = match config {
             Some(c) => Some(std::path::absolute(&c).map_err(|e| format!("{}: {e}", c.display()))?),
@@ -637,19 +637,19 @@ impl Env {
         #[cfg(not(unix))]
         let uid = None;
         #[cfg(windows)]
-        let sid = Some(dswitch_daemon::user_sid()?);
+        let sid = Some(jankykvm_daemon::user_sid()?);
         #[cfg(not(windows))]
         let sid = None;
         Ok(Env {
             os,
             config_home: base.config_dir().to_path_buf(),
             bin_dir,
-            gui: sibling("dswitch-gui"),
-            daemon: sibling("dswitchd"),
+            gui: sibling("jankykvm-gui"),
+            daemon: sibling("jankykvmd"),
             config,
-            config_dir: dswitch_core::config::default_path()
+            config_dir: jankykvm_core::config::default_path()
                 .and_then(|p| p.parent().map(Path::to_path_buf)),
-            state_dir: dswitch_core::config::state_dir(),
+            state_dir: jankykvm_core::config::state_dir(),
             uid,
             sid,
             system_root: std::env::var_os("SystemRoot").map(PathBuf::from),
@@ -728,7 +728,7 @@ fn copy_exe(from: &Path, to: &Path) -> Result<(), String> {
     if same {
         return Ok(()); // already running the installed copy
     }
-    let tmp = to.with_extension("dswitch-new");
+    let tmp = to.with_extension("jankykvm-new");
     std::fs::copy(from, &tmp).map_err(|e| format!("copy to {}: {e}", tmp.display()))?;
     #[cfg(unix)]
     {
@@ -749,13 +749,13 @@ fn copy_exe(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 fn remove_dir_guarded(p: &Path) -> Result<(), String> {
-    // Only our own dirs: `…/dswitch` or `…/dswitch/<sub>` (Windows
-    // `%APPDATA%\\dswitch\\config`, `%LOCALAPPDATA%\\dswitch\\data`).
-    let is = |q: Option<&Path>| q.and_then(Path::file_name).is_some_and(|n| n == "dswitch");
+    // Only our own dirs: `…/jankykvm` or `…/jankykvm/<sub>` (Windows
+    // `%APPDATA%\\jankykvm\\config`, `%LOCALAPPDATA%\\jankykvm\\data`).
+    let is = |q: Option<&Path>| q.and_then(Path::file_name).is_some_and(|n| n == "jankykvm");
     let named = is(Some(p)) || is(p.parent());
     if !named {
         return Err(format!(
-            "{}: not a dswitch directory; not removing",
+            "{}: not a jankykvm directory; not removing",
             p.display()
         ));
     }
@@ -771,7 +771,7 @@ fn execute(step: &Step) -> Result<(), String> {
     match step {
         Step::Mkdir(p) => std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display())),
         Step::CopyExe { from, to } => copy_exe(from, to),
-        Step::Write { path, contents } => dswitch_core::config::write_atomic(path, contents)
+        Step::Write { path, contents } => jankykvm_core::config::write_atomic(path, contents)
             .map_err(|e| format!("{}: {e}", path.display())),
         Step::Remove(p) => match std::fs::remove_file(p) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -791,7 +791,7 @@ fn execute(step: &Step) -> Result<(), String> {
                 Ok(())
             } else {
                 let err = String::from_utf8_lossy(&out.stderr);
-                let msg = dswitch_core::usb::sanitize_for_terminal(err.trim(), 500);
+                let msg = jankykvm_core::usb::sanitize_for_terminal(err.trim(), 500);
                 Err(format!("{step}: {} {msg}", out.status))
             }
         }
@@ -837,21 +837,21 @@ pub(crate) fn install(config: Option<PathBuf>, dry_run: bool, no_gui: bool) -> R
     if let Some(p) = env
         .config
         .clone()
-        .or_else(dswitch_core::config::default_path)
-        && let Err(e) = dswitch_core::config::Config::load(&p)
+        .or_else(jankykvm_core::config::default_path)
+        && let Err(e) = jankykvm_core::config::Config::load(&p)
     {
         return Err(format!(
-            "the daemon would fail to start: {e}\n(fix it first: `dswitch config init` / `dswitch config check`)"
+            "the daemon would fail to start: {e}\n(fix it first: `jankykvm config init` / `jankykvm config check`)"
         )
         .into());
     }
-    if let Ok(line) = dswitch_daemon::ipc::request("stats") {
+    if let Ok(line) = jankykvm_daemon::ipc::request("stats") {
         let pid = serde_json::from_str::<serde_json::Value>(&line)
             .ok()
             .map(|v| v["pid"].to_string())
             .unwrap_or_else(|| "?".into());
         println!(
-            "note: a daemon is already running (pid {pid}). If it's a `dswitch run` in a terminal, stop it (Ctrl+C) so the service can take over; the service restart replaces a service-run one."
+            "note: a daemon is already running (pid {pid}). If it's a `jankykvm run` in a terminal, stop it (Ctrl+C) so the service can take over; the service restart replaces a service-run one."
         );
     }
     let steps = plan_install(&env, !no_gui)?;
@@ -868,7 +868,7 @@ pub(crate) fn install(config: Option<PathBuf>, dry_run: bool, no_gui: bool) -> R
         println!("(dry run: nothing changed)");
     } else {
         println!(
-            "done. `dswitch stats` should answer within a few seconds; `dswitch doctor` checks everything."
+            "done. `jankykvm stats` should answer within a few seconds; `jankykvm doctor` checks everything."
         );
     }
     Ok(())
@@ -902,8 +902,8 @@ pub(crate) fn artifacts() -> Vec<(&'static str, PathBuf, bool)> {
         return vec![];
     };
     let mut v = vec![(
-        "dswitch binary",
-        env.bin_dir.join(exe_name(env.os, "dswitch")),
+        "jankykvm binary",
+        env.bin_dir.join(exe_name(env.os, "jankykvm")),
     )];
     match env.os {
         Os::Linux => {
@@ -922,7 +922,7 @@ pub(crate) fn artifacts() -> Vec<(&'static str, PathBuf, bool)> {
             v.push(("tray LaunchAgent", a.join(format!("{MAC_GUI}.plist"))));
         }
         Os::Windows => {
-            v.push(("dswitchd.exe", env.bin_dir.join("dswitchd.exe")));
+            v.push(("jankykvmd.exe", env.bin_dir.join("jankykvmd.exe")));
         }
     }
     v.into_iter()
@@ -942,11 +942,11 @@ mod tests {
             Os::Linux => ("/home/u", "/home/u/.local/bin"),
             Os::Mac => (
                 "/Users/u",
-                "/Users/u/Library/Application Support/dswitch/bin",
+                "/Users/u/Library/Application Support/jankykvm/bin",
             ),
             Os::Windows => (
                 "C:\\Users\\u",
-                "C:\\Users\\u\\AppData\\Local\\Programs\\dswitch",
+                "C:\\Users\\u\\AppData\\Local\\Programs\\jankykvm",
             ),
         };
         Env {
@@ -954,12 +954,12 @@ mod tests {
             home: home.into(),
             config_home: format!("{home}/.config").into(),
             bin_dir: bin.into(),
-            exe: "/src/dswitch/target/release/dswitch".into(),
-            gui: Some("/src/dswitch/target/release/dswitch-gui".into()),
-            daemon: Some("/src/dswitch/target/release/dswitchd".into()),
+            exe: "/src/jankykvm/target/release/jankykvm".into(),
+            gui: Some("/src/jankykvm/target/release/jankykvm-gui".into()),
+            daemon: Some("/src/jankykvm/target/release/jankykvmd".into()),
             config: None,
-            config_dir: Some(format!("{home}/.config/dswitch").into()),
-            state_dir: Some(format!("{home}/.local/state/dswitch").into()),
+            config_dir: Some(format!("{home}/.config/jankykvm").into()),
+            state_dir: Some(format!("{home}/.local/state/jankykvm").into()),
             uid: Some(501),
             sid: Some("S-1-5-21-1-2-3-1001".into()),
             system_root: Some("C:\\Windows".into()),
@@ -995,19 +995,19 @@ mod tests {
             runs(&s),
             [
                 "--user daemon-reload",
-                "--user enable dswitch.service",
-                "--user restart dswitch.service"
+                "--user enable jankykvm.service",
+                "--user restart jankykvm.service"
             ]
         );
         let unit = written(&s, UNIT);
         assert!(
-            unit.contains("ExecStart=/home/u/.local/bin/dswitch run\n"),
+            unit.contains("ExecStart=/home/u/.local/bin/jankykvm run\n"),
             "{unit}"
         );
         assert!(unit.contains("WantedBy=graphical-session.target"));
         let de = written(&s, DESKTOP);
         assert!(
-            de.contains("Exec=/home/u/.local/bin/dswitch-gui --hidden\n"),
+            de.contains("Exec=/home/u/.local/bin/jankykvm-gui --hidden\n"),
             "{de}"
         );
         // Unit file written after the binary it points at was copied.
@@ -1038,10 +1038,12 @@ mod tests {
     #[test]
     fn config_path_is_passed_through_and_quoted() {
         let mut e = env(Os::Linux);
-        e.config = Some("/home/u/my cfg/dswitch.toml".into());
+        e.config = Some("/home/u/my cfg/jankykvm.toml".into());
         let s = plan_install(&e, true).unwrap();
-        assert!(written(&s, UNIT).contains("run --config \"/home/u/my cfg/dswitch.toml\"\n"));
-        assert!(written(&s, DESKTOP).contains("--config \"/home/u/my cfg/dswitch.toml\" --hidden"));
+        assert!(written(&s, UNIT).contains("run --config \"/home/u/my cfg/jankykvm.toml\"\n"));
+        assert!(
+            written(&s, DESKTOP).contains("--config \"/home/u/my cfg/jankykvm.toml\" --hidden")
+        );
     }
 
     #[test]
@@ -1063,15 +1065,19 @@ mod tests {
     fn mac_plists_and_bootstrap() {
         let s = plan_install(&env(Os::Mac), true).unwrap();
         let r = runs(&s);
-        assert_eq!(r[0], "bootout gui/501/dswitch.daemon");
-        assert!(r.iter().any(|x| x.starts_with("bootstrap gui/501 ") && x.ends_with("dswitch.daemon.plist")));
-        assert!(r.iter().any(|x| x.ends_with("dswitch.gui.plist")));
-        let p = written(&s, "dswitch.daemon.plist");
+        assert_eq!(r[0], "bootout gui/501/jankykvm.daemon");
         assert!(
-            p.contains("<string>/Users/u/Library/Application Support/dswitch/bin/dswitch</string>")
+            r.iter().any(
+                |x| x.starts_with("bootstrap gui/501 ") && x.ends_with("jankykvm.daemon.plist")
+            )
         );
+        assert!(r.iter().any(|x| x.ends_with("jankykvm.gui.plist")));
+        let p = written(&s, "jankykvm.daemon.plist");
+        assert!(p.contains(
+            "<string>/Users/u/Library/Application Support/jankykvm/bin/jankykvm</string>"
+        ));
         assert!(p.contains("<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>"));
-        let g = written(&s, "dswitch.gui.plist");
+        let g = written(&s, "jankykvm.gui.plist");
         assert!(g.contains("<string>--hidden</string>") && !g.contains("KeepAlive"));
     }
 
@@ -1087,13 +1093,13 @@ mod tests {
         let r = runs(&s);
         assert!(
             r.iter()
-                .any(|x| x.starts_with("/Create /TN dswitch-daemon /XML "))
+                .any(|x| x.starts_with("/Create /TN jankykvm-daemon /XML "))
         );
-        assert!(r.iter().any(|x| x == "/Run /TN dswitch-gui"));
+        assert!(r.iter().any(|x| x == "/Run /TN jankykvm-gui"));
         let xml = s
             .iter()
             .find_map(|x| match x {
-                Step::Write { path, contents } if path.ends_with("dswitch-daemon.xml") => {
+                Step::Write { path, contents } if path.ends_with("jankykvm-daemon.xml") => {
                     Some(contents.clone())
                 }
                 _ => None,
@@ -1110,15 +1116,15 @@ mod tests {
         assert!(text.contains("<UserId>S-1-5-21-1-2-3-1001</UserId>"));
         assert!(text.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
         assert!(text.contains("<LogonType>InteractiveToken</LogonType>"));
-        assert!(text.contains("dswitchd"));
+        assert!(text.contains("jankykvmd"));
         // The temp XML is removed after /Create.
         assert!(
             s.iter()
-                .any(|x| matches!(x, Step::Remove(p) if p.ends_with("dswitch-daemon.xml")))
+                .any(|x| matches!(x, Step::Remove(p) if p.ends_with("jankykvm-daemon.xml")))
         );
         let mut e = env(Os::Windows);
         e.daemon = None;
-        assert!(plan_install(&e, false).unwrap_err().contains("dswitchd"));
+        assert!(plan_install(&e, false).unwrap_err().contains("jankykvmd"));
     }
 
     #[test]
@@ -1156,7 +1162,7 @@ mod tests {
     #[test]
     fn purge_guard_refuses_foreign_dirs() {
         assert!(remove_dir_guarded(Path::new("/home/u")).is_err());
-        assert!(remove_dir_guarded(Path::new("/home/dswitchuser")).is_err());
-        assert!(remove_dir_guarded(Path::new("/nonexistent-dswitch-test/dswitch")).is_ok());
+        assert!(remove_dir_guarded(Path::new("/home/jankykvmuser")).is_err());
+        assert!(remove_dir_guarded(Path::new("/nonexistent-jankykvm-test/jankykvm")).is_ok());
     }
 }

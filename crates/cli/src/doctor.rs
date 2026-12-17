@@ -1,4 +1,4 @@
-//! `dswitch doctor`: one read-only pass over everything dswitch depends on,
+//! `jankykvm doctor`: one read-only pass over everything jankykvm depends on,
 //! with a hint per failure. Changes nothing.
 
 use crate::Res;
@@ -7,7 +7,7 @@ fn line(ok: bool, what: &str, detail: &str) {
     let mark = if ok { "ok  " } else { "FAIL" };
     println!(
         "[{mark}] {what}: {}",
-        dswitch_core::usb::sanitize_for_terminal(detail, 400)
+        jankykvm_core::usb::sanitize_for_terminal(detail, 400)
     );
 }
 
@@ -21,18 +21,18 @@ pub(crate) fn run(cfg_path: Option<std::path::PathBuf>) -> Res {
     };
 
     println!(
-        "dswitch {} on {} ({})",
+        "jankykvm {} on {} ({})",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH
     );
 
-    match dswitch_usb::list_devices() {
+    match jankykvm_usb::list_devices() {
         Ok(d) => check(true, "USB enumeration", format!("{} devices", d.len())),
         Err(e) => check(false, "USB enumeration", e.to_string()),
     }
 
-    let backend = dswitch_display::detect();
+    let backend = jankykvm_display::detect();
     let displays = match &backend {
         Ok(b) => match b.list() {
             Ok(ds) => {
@@ -59,7 +59,7 @@ pub(crate) fn run(cfg_path: Option<std::path::PathBuf>) -> Res {
     };
 
     let path = crate::config_cmd::resolve_path(cfg_path)?;
-    match dswitch_core::config::Config::load(&path) {
+    match jankykvm_core::config::Config::load(&path) {
         Ok(c) => {
             check(true, "config", path.display().to_string());
             if let Some(ds) = &displays {
@@ -81,11 +81,11 @@ pub(crate) fn run(cfg_path: Option<std::path::PathBuf>) -> Res {
         Err(e) => check(
             false,
             "config",
-            format!("{e} (try `dswitch config init --trigger VID:PID`)"),
+            format!("{e} (try `jankykvm config init --trigger VID:PID`)"),
         ),
     }
 
-    match dswitch_daemon::ipc::request("stats") {
+    match jankykvm_daemon::ipc::request("stats") {
         Ok(l) => {
             let pid = serde_json::from_str::<serde_json::Value>(&l)
                 .map(|v| v["pid"].to_string())
@@ -96,7 +96,7 @@ pub(crate) fn run(cfg_path: Option<std::path::PathBuf>) -> Res {
             false,
             "daemon",
             format!(
-                "not reachable ({e}); start it with `dswitch run` or `dswitch service install`"
+                "not reachable ({e}); start it with `jankykvm run` or `jankykvm service install`"
             ),
         ),
     }
@@ -104,7 +104,7 @@ pub(crate) fn run(cfg_path: Option<std::path::PathBuf>) -> Res {
     let arts = crate::service::artifacts();
     let installed = arts.iter().filter(|a| a.2).count();
     if installed == 0 {
-        println!("[--  ] autostart: not installed (`dswitch service install`)");
+        println!("[--  ] autostart: not installed (`jankykvm service install`)");
     } else {
         for (what, p, present) in arts {
             check(present, what, p.display().to_string());

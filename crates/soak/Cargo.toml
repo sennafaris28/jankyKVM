@@ -1,6 +1,6 @@
 [package]
-name = "dswitch-soak"
-description = "Leak/perf soak harness for the dswitch daemon pipeline"
+name = "jankykvm-soak"
+description = "Leak/perf soak harness for the jankykvm daemon pipeline"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,14 +8,14 @@ rust-version.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "dswitch-soak"
+name = "jankykvm-soak"
 path = "src/main.rs"
 
 [dependencies]
-dswitch-core = { path = "../core" }
-dswitch-usb = { path = "../usb" }
-dswitch-display = { path = "../display" }
-dswitch-daemon = { path = "../daemon" }
+jankykvm-core = { path = "../core" }
+jankykvm-usb = { path = "../usb" }
+jankykvm-display = { path = "../display" }
+jankykvm-daemon = { path = "../daemon" }
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 dhat = { version = "0.3.3", optional = true }
 

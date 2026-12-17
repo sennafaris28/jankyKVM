@@ -2,9 +2,9 @@
 //! applies edits to the working config, validates, and diffs row lists so the
 //! UI models are updated in place instead of rebuilt.
 
-use dswitch_core::config::{Action, Config, ConfigIssue, DisplayRule, Event, MatchRule};
-use dswitch_core::display::Display;
-use dswitch_core::usb::{UsbDevice, parse_hex_id, sanitize_for_terminal};
+use jankykvm_core::config::{Action, Config, ConfigIssue, DisplayRule, Event, MatchRule};
+use jankykvm_core::display::Display;
+use jankykvm_core::usb::{UsbDevice, parse_hex_id, sanitize_for_terminal};
 use std::collections::HashMap;
 
 const MAX_TEXT: usize = 80;
@@ -298,7 +298,7 @@ pub fn device_rows(
             serial: r
                 .serial
                 .as_deref()
-                .map(dswitch_core::usb::mask_serial)
+                .map(jankykvm_core::usb::mask_serial)
                 .unwrap_or_default(),
             connected: false,
             trigger: true,
@@ -375,7 +375,7 @@ pub fn diff<T: Clone + PartialEq>(old: &[T], new: &[T], key: impl Fn(&T) -> &str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dswitch_core::display::Mode;
+    use jankykvm_core::display::Mode;
 
     fn disp(key: &str, conn: &str, on: bool, primary: bool) -> Display {
         Display {

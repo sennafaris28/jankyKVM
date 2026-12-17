@@ -3,11 +3,11 @@
 //! snapshot → apply (backend confirms, rolls back on failure) → the UI asks
 //! "keep?" → keep, or restore the snapshot.
 
-use dswitch_core::config::{Config, Event};
-use dswitch_core::display::{Display, summarize};
-use dswitch_core::placement::{self, Placements};
-use dswitch_daemon::applog::AppLog;
-use dswitch_display::{ApplyMode, Snapshot};
+use jankykvm_core::config::{Config, Event};
+use jankykvm_core::display::{Display, summarize};
+use jankykvm_core::placement::{self, Placements};
+use jankykvm_daemon::applog::AppLog;
+use jankykvm_display::{ApplyMode, Snapshot};
 use std::sync::mpsc::{Receiver, Sender};
 
 pub enum Job {
@@ -39,7 +39,7 @@ pub fn spawn(on_reply: impl Fn(Reply) + Send + 'static) -> Sender<Job> {
 }
 
 fn run(rx: &Receiver<Job>, reply: &dyn Fn(Reply)) {
-    let backend = match dswitch_display::detect() {
+    let backend = match jankykvm_display::detect() {
         Ok(b) => b,
         Err(e) => {
             reply(Reply::Backend(format!("none ({e})")));
@@ -98,7 +98,7 @@ fn run(rx: &Receiver<Job>, reply: &dyn Fn(Reply)) {
                 }
                 let res = (|| -> Result<bool, String> {
                     let current = backend.list().map_err(|e| e.to_string())?;
-                    let mut target = dswitch_core::profile::resolve(&cfg, ev, &current)
+                    let mut target = jankykvm_core::profile::resolve(&cfg, ev, &current)
                         .map_err(|e| e.to_string())?;
                     let store = match Placements::default_path() {
                         Some(p) => {

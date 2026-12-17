@@ -13,10 +13,10 @@
 
 use std::time::{Duration, Instant};
 
-use dswitch_core::display::{
+use jankykvm_core::display::{
     Display, Mode, assign_keys, is_meaningful_serial, layout_matches, summarize,
 };
-use dswitch_core::profile::Target;
+use jankykvm_core::profile::Target;
 use windows_sys::Win32::Devices::Display::{
     DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE,
     DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
@@ -271,12 +271,12 @@ fn read_state() -> Result<State, DisplayError> {
             .as_ref()
             .map(|n| from_wide(&n.monitorDevicePath))
             .unwrap_or_default();
-        let id = read_edid(&path).and_then(|e| dswitch_core::edid::parse(&e));
+        let id = read_edid(&path).and_then(|e| jankykvm_core::edid::parse(&e));
         let (vendor, model, serial) = match (id, name.as_ref()) {
             (Some(id), _) => (id.vendor, id.product, Some(id.serial)),
             // SAFETY: plain u32 view of the flags bitfield union.
             (None, Some(n)) if unsafe { n.flags.Anonymous.value } & 0x4 != 0 => (
-                dswitch_core::edid::pnp_id(n.edidManufactureId.swap_bytes()).unwrap_or_default(),
+                jankykvm_core::edid::pnp_id(n.edidManufactureId.swap_bytes()).unwrap_or_default(),
                 format!("0x{:04x}", n.edidProductCodeId),
                 None,
             ),

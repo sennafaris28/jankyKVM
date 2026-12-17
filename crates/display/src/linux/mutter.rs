@@ -14,10 +14,10 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use dswitch_core::display::{
+use jankykvm_core::display::{
     Display, Mode, assign_keys, is_meaningful_serial, layout_matches, summarize,
 };
-use dswitch_core::profile::Target;
+use jankykvm_core::profile::Target;
 use zbus::zvariant::{OwnedValue, Value};
 
 use super::mutter_plan::{Plan, PropVal, plan, plan_restore};
@@ -645,8 +645,8 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::*;
     use super::{CONFIRM_TIMEOUT, CONFIRM_TIMEOUT_WAKE, confirm_timeout};
-    use dswitch_core::config::{Config, Event};
-    use dswitch_core::profile::resolve;
+    use jankykvm_core::config::{Config, Event};
+    use jankykvm_core::profile::resolve;
 
     /// The exact state from Johnny's apply.log, 16/12/2026: on_connect landed
     /// in 5 ms but Mutter reported both logical monitors as primary.

@@ -6,8 +6,8 @@
 
 use std::fmt;
 
-use dswitch_core::display::Display;
-use dswitch_core::profile::Target;
+use jankykvm_core::display::Display;
+use jankykvm_core::profile::Target;
 
 #[cfg(target_os = "linux")]
 mod linux;

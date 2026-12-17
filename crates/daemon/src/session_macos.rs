@@ -158,7 +158,7 @@ pub fn watch_sleep(on_signal: impl Fn(bool) + Send + Sync + 'static) -> Result<(
     // Raw pointers aren't Send; the address is (the context is 'static).
     let addr = ctx as *const PowerCtx as usize;
     std::thread::Builder::new()
-        .name("dswitch-power".into())
+        .name("jankykvm-power".into())
         .spawn(move || {
             let ctx = addr as *const PowerCtx;
             let mut port: IONotificationPortRef = std::ptr::null_mut();

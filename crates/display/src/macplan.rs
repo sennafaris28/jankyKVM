@@ -14,7 +14,7 @@
 //!    remembered placements if they still fit, else the current arrangement
 //!    translated.
 
-use dswitch_core::profile::Target;
+use jankykvm_core::profile::Target;
 
 use crate::winplan::{self, Out, Place};
 
@@ -136,7 +136,7 @@ pub fn connector_name(builtin: bool, unit: u32) -> String {
 pub fn edid_parts(vendor: u32, model: u32, serial: u32) -> (String, String, Option<String>) {
     let v = u16::try_from(vendor)
         .ok()
-        .and_then(dswitch_core::edid::pnp_id)
+        .and_then(jankykvm_core::edid::pnp_id)
         .unwrap_or_default();
     let s = (serial != 0).then(|| format!("0x{serial:08x}"));
     (v, format!("0x{model:04x}"), s)
@@ -145,9 +145,9 @@ pub fn edid_parts(vendor: u32, model: u32, serial: u32) -> (String, String, Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dswitch_core::config::{Action, Event};
-    use dswitch_core::placement::Placement;
-    use dswitch_core::profile::TargetDisplay;
+    use jankykvm_core::config::{Action, Event};
+    use jankykvm_core::placement::Placement;
+    use jankykvm_core::profile::TargetDisplay;
 
     fn mo(key: &str, id: u32, mirrors: Option<u32>, pos: (i32, i32)) -> MacOut {
         MacOut {

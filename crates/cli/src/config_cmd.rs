@@ -1,9 +1,9 @@
-//! `dswitch config …`
+//! `jankykvm config …`
 
 use std::path::PathBuf;
 
-use dswitch_core::config::{self, Config};
-use dswitch_core::usb::VidPid;
+use jankykvm_core::config::{self, Config};
+use jankykvm_core::usb::VidPid;
 
 use crate::Res;
 
@@ -29,12 +29,12 @@ pub(crate) fn init(explicit: Option<PathBuf>, trigger: VidPid, force: bool) -> R
         )
         .into());
     }
-    let backend = dswitch_display::detect()?;
+    let backend = jankykvm_display::detect()?;
     let displays = backend.list()?;
     let cfg = config::starter(trigger, &displays);
     cfg.save(&path)?;
     println!(
-        "wrote {} ({} display(s), trigger {trigger}). Review it, then try:\n  dswitch display apply on_connect --dry-run\n  dswitch display apply on_disconnect --dry-run",
+        "wrote {} ({} display(s), trigger {trigger}). Review it, then try:\n  jankykvm display apply on_connect --dry-run\n  jankykvm display apply on_disconnect --dry-run",
         path.display(),
         displays.len()
     );
@@ -45,7 +45,7 @@ pub(crate) fn check(explicit: Option<PathBuf>) -> Res {
     let path = resolve_path(explicit)?;
     let cfg = Config::load(&path)?;
     println!("{}: syntax and static rules OK", path.display());
-    let backend = dswitch_display::detect()?;
+    let backend = jankykvm_display::detect()?;
     let displays = backend.list()?;
     let mut known: Vec<&str> = displays.iter().map(|d| d.key.as_str()).collect();
     for r in &cfg.displays {

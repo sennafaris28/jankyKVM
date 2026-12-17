@@ -1,4 +1,4 @@
-// dswitch settings UI. Presentation only: every decision (validation, display
+// jankyKVM settings UI. Presentation only: every decision (validation, display
 // matching, config writes, applying) happens in Rust via the `Ui` callbacks.
 
 import { Button, CheckBox, ComboBox, LineEdit, ListView, Switch, TabWidget,
@@ -278,7 +278,7 @@ component StatusScreen inherits VerticalBox {
         Text { text: line.v; wrap: word-wrap; horizontal-stretch: 1; }
     }
     Text {
-        text: "Refreshed every 3 s from `dswitch stats` while this window is open.";
+        text: "Refreshed every 3 s from `jankykvm stats` while this window is open.";
         color: Palette.foreground.transparentize(0.4);
         font-size: 0.85rem;
     }
@@ -286,7 +286,7 @@ component StatusScreen inherits VerticalBox {
 
 component AboutScreen inherits VerticalBox {
     alignment: start;
-    Text { text: "dswitch " + Ui.version; font-size: 1.4rem; font-weight: 700; }
+    Text { text: "jankyKVM " + Ui.version; font-size: 1.4rem; font-weight: 700; }
     Text {
         text: "USB-triggered display switcher (\"poor man's KVM\"). Licensed MIT OR Apache-2.0.\nThis settings window edits the config file and asks the daemon to reload it; closing it never stops the daemon.";
         wrap: word-wrap;
@@ -296,7 +296,7 @@ component AboutScreen inherits VerticalBox {
 }
 
 export component AppWindow inherits Window {
-    title: "dswitch settings";
+    title: "jankyKVM settings";
     icon: @image-url("icon.svg");
     min-width: 860px;
     min-height: 560px;
@@ -341,7 +341,7 @@ export component AppWindow inherits Window {
 export component IdentifyWindow inherits Window {
     in property <string> label;
     in property <string> detail;
-    title: "dswitch identify";
+    title: "jankyKVM identify";
     no-frame: true;
     background: #000000e0;
     VerticalLayout {
@@ -364,15 +364,15 @@ export component IdentifyWindow inherits Window {
 
 export component Tray inherits SystemTrayIcon {
     icon: @image-url("icon.svg");
-    tooltip: "dswitch";
-    title: "dswitch";
+    tooltip: "jankyKVM";
+    title: "jankyKVM";
     callback open-settings();
     callback about();
     callback quit();
     clicked => { root.open-settings(); }
     Menu {
         MenuItem { title: "Open settings"; activated => { root.open-settings(); } }
-        MenuItem { title: "About dswitch"; activated => { root.about(); } }
+        MenuItem { title: "About jankyKVM"; activated => { root.about(); } }
         MenuItem { title: "Quit settings (daemon keeps running)"; activated => { root.quit(); } }
     }
 }

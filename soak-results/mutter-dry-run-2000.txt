@@ -1,4 +1,4 @@
-dswitch soak: backend=mutter-dry-run cycles=2000 decisions=4000 wall=22.8s
+jankykvm soak: backend=mutter-dry-run cycles=2000 decisions=4000 wall=22.8s
 counters: Counters { usb_events: 4000, trigger_events: 4000, collapsed: 0, applies_ok: 2000, applies_noop: 2000, applies_failed: 0, applies_refused: 0, dropped_rate_limited: 0, waited_for_unlock: 0, waited_for_resume: 0 }
 event→apply latency ms (p50,p95,max): Some((6, 10, 12))
 first sample: rss=5128KiB fds=8 threads=6; last: rss=5672KiB fds=8 threads=6

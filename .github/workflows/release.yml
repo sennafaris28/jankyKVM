@@ -1,0 +1,137 @@
+# Builds jankyKVM for Linux, Windows and macOS and attaches the archives to a
+# GitHub release. Runs only when a `v*` tag is pushed:
+#
+#   git tag -a v0.1.0 -m "jankyKVM v0.1.0" && git push origin v0.1.0
+#
+# Flow: `create` makes the (pre-)release, each `build` job runs the tests and
+# uploads its archive, `publish` adds SHA256SUMS. If a build fails, the release
+# is left without that archive; delete it and re-push the tag after fixing.
+#
+# Hardening: the only third-party action is actions/checkout, pinned by commit
+# SHA (v7.0.1) and run without persisted credentials. Everything else is the
+# preinstalled `rustup`, `cargo` and `gh`. The token is read-only except in the
+# jobs that touch the release. Workflow inputs reach scripts via `env`, never
+# `${{ }}` inside `run`.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.ref_name }}
+  REPO: ${{ github.repository }}
+
+jobs:
+  create:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'EOF'
+          USB-triggered display switcher ("poor man's KVM"). Plug the dongle in and the displays switch to one profile; unplug it and they switch to the other.
+
+          | Download | Platform | Status |
+          |---|---|---|
+          | `*-x86_64-unknown-linux-gnu.tar.gz` | Linux x86_64, GNOME (Mutter), glibc 2.39+ | tested on real hardware |
+          | `*-x86_64-pc-windows-msvc.zip` | Windows 10/11 x86_64 | **untested on real hardware** |
+          | `*-aarch64-apple-darwin.tar.gz` | macOS Apple Silicon | **untested on real hardware**, unsigned |
+          | `*-x86_64-apple-darwin.tar.gz` | macOS Intel | **untested on real hardware**, unsigned |
+
+          **Quick start**: unpack, then `./jankykvm doctor`, `./jankykvm config init --trigger <VID:PID>`, `./jankykvm service install --dry-run`, then `./jankykvm service install`. The README in each archive has the details and the Windows/macOS test scripts.
+
+          **Linux GUI** needs `libfontconfig1` (installed on any desktop).
+          **macOS**: the binaries aren't signed or notarized. After you've checked the SHA256 sum, clear the quarantine flag: `xattr -d com.apple.quarantine jankykvm jankykvm-gui`.
+          **Verify**: `sha256sum -c SHA256SUMS --ignore-missing` (on macOS: `shasum -a 256 -c SHA256SUMS --ignore-missing`).
+          EOF
+          gh release create "$TAG" --repo "$REPO" --verify-tag --prerelease \
+            --title "jankyKVM $TAG" --notes-file notes.md
+
+  build:
+    needs: create
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, test: true }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, test: true }
+          - { os: macos-latest, target: aarch64-apple-darwin, test: true }
+          # Cross-built on the Apple Silicon runner; tests would need Rosetta.
+          - { os: macos-latest, target: x86_64-apple-darwin, test: false }
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          rustup default stable
+          rustc --version
+
+      - name: Linux build deps
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev
+
+      - name: Test
+        if: matrix.test
+        run: cargo test --workspace --locked
+
+      - name: Build
+        run: cargo build --release --locked --target "$TARGET" -p jankykvm -p jankykvm-gui
+
+      - name: Package
+        run: |
+          name="jankykvm-$TAG-$TARGET"
+          out="target/$TARGET/release"
+          mkdir -p "dist/$name"
+          cp README.md "dist/$name/"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp "$out/jankykvm.exe" "$out/jankykvmd.exe" "$out/jankykvm-gui.exe" "dist/$name/"
+            (cd dist && 7z a -tzip "$name.zip" "$name" >/dev/null)
+            echo "ASSET=dist/$name.zip" >> "$GITHUB_ENV"
+          else
+            cp "$out/jankykvm" "$out/jankykvm-gui" "dist/$name/"
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+            echo "ASSET=dist/$name.tar.gz" >> "$GITHUB_ENV"
+          fi
+
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "$ASSET" --repo "$REPO" --clobber
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Add SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir dist && cd dist
+          gh release download "$TAG" --repo "$REPO" --pattern 'jankykvm-*'
+          sha256sum jankykvm-* | tee SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --repo "$REPO" --clobber

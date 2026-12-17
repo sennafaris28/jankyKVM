@@ -1,10 +1,10 @@
-//! `dswitchd`: the daemon (`dswitch run`) without a console window, for the
-//! Windows at-logon task (`dswitch service install`). A console-subsystem
-//! `dswitch.exe` started by Task Scheduler would open a console window that
+//! `jankykvmd`: the daemon (`jankykvm run`) without a console window, for the
+//! Windows at-logon task (`jankykvm service install`). A console-subsystem
+//! `jankykvm.exe` started by Task Scheduler would open a console window that
 //! closing would kill; this one is built for the Windows GUI subsystem, so
 //! there's no window, and it logs to `<state dir>\daemon.log` instead of
-//! stderr. On Linux/macOS it behaves like `dswitch run --log-file …`, but the
-//! installers there use `dswitch run` (journald / launchd capture stderr).
+//! stderr. On Linux/macOS it behaves like `jankykvm run --log-file …`, but the
+//! installers there use `jankykvm run` (journald / launchd capture stderr).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::path::PathBuf;
@@ -19,13 +19,13 @@ fn main() -> ExitCode {
             _ => return ExitCode::from(2),
         }
     }
-    let Some(log) = dswitch_core::config::state_dir().map(|d| d.join("daemon.log")) else {
+    let Some(log) = jankykvm_core::config::state_dir().map(|d| d.join("daemon.log")) else {
         return ExitCode::FAILURE;
     };
-    if dswitch_daemon::log_to_file(&log).is_err() {
+    if jankykvm_daemon::log_to_file(&log).is_err() {
         return ExitCode::FAILURE;
     }
-    let path = match config.or_else(dswitch_core::config::default_path) {
+    let path = match config.or_else(jankykvm_core::config::default_path) {
         Some(p) => p,
         None => return ExitCode::FAILURE,
     };
@@ -37,15 +37,15 @@ fn main() -> ExitCode {
             .append(true)
             .open(&log_for_panic)
         {
-            let _ = writeln!(f, "dswitchd PANIC: {info}");
+            let _ = writeln!(f, "jankykvmd PANIC: {info}");
         }
     }));
-    match dswitch_daemon::run(path) {
+    match jankykvm_daemon::run(path) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             use std::io::Write;
             if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&log) {
-                let _ = writeln!(f, "dswitchd: exiting: {e}");
+                let _ = writeln!(f, "jankykvmd: exiting: {e}");
             }
             ExitCode::FAILURE
         }

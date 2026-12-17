@@ -16,7 +16,7 @@ pub struct Status {
 }
 
 fn fmt_unix(t: u64) -> String {
-    let now = dswitch_daemon::pipeline::unix_now();
+    let now = jankykvm_daemon::pipeline::unix_now();
     let ago = now.saturating_sub(t);
     if ago < 120 {
         format!("{ago} s ago")
@@ -28,7 +28,7 @@ fn fmt_unix(t: u64) -> String {
 }
 
 pub fn summarize(line: Result<String, String>) -> Status {
-    let clean = |s: &str| dswitch_core::usb::sanitize_for_terminal(s, 300);
+    let clean = |s: &str| jankykvm_core::usb::sanitize_for_terminal(s, 300);
     let v: serde_json::Value =
         match line.and_then(|l| serde_json::from_str(&l).map_err(|e| e.to_string())) {
             Ok(v) => v,
@@ -111,7 +111,7 @@ pub fn spawn(visible: Arc<AtomicBool>, on_status: impl Fn(Status) + Send + 'stat
         .spawn(move || {
             loop {
                 if visible.load(Ordering::Relaxed) {
-                    on_status(summarize(dswitch_daemon::ipc::request("stats")));
+                    on_status(summarize(jankykvm_daemon::ipc::request("stats")));
                 }
                 std::thread::sleep(Duration::from_secs(3));
             }

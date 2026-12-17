@@ -1,18 +1,18 @@
-//! Windows transport: a named pipe `\\.\pipe\dswitch-<your SID>`.
+//! Windows transport: a named pipe `\\.\pipe\jankykvm-<your SID>`.
 //!
 //! Access control and anti-squatting:
 //! - DACL `D:P(A;;GA;;;<your SID>)`: protected, only your account can open
 //!   the pipe or create more instances of it. No SYSTEM/Administrators entry.
 //! - One instance (`nMaxInstances = 1`) created with
 //!   `FILE_FLAG_FIRST_PIPE_INSTANCE`: if anyone already owns the name (a
-//!   squatter, or another daemon), `dswitch run` fails at startup instead of
+//!   squatter, or another daemon), `jankykvm run` fails at startup instead of
 //!   sharing it. `PIPE_REJECT_REMOTE_CLIENTS`: local only.
 //! - Clients open the pipe at `SECURITY_IDENTIFICATION` QoS, so even a fake
 //!   server can't impersonate them, and refuse to talk unless the server
 //!   process runs as the same user (`GetNamedPipeServerProcessId` → token SID).
 //! - All I/O is overlapped with timeouts, so a stuck peer can't hang either side.
 //!
-//! The single-instance lock is `daemon.lock` in `%LOCALAPPDATA%\dswitch\data`
+//! The single-instance lock is `daemon.lock` in `%LOCALAPPDATA%\jankykvm\data`
 //! (std `File::try_lock` = `LockFileEx`).
 #![allow(unsafe_code)]
 
@@ -46,13 +46,13 @@ use windows_sys::Win32::System::Threading::{
 };
 
 fn pipe_name() -> Result<String, String> {
-    Ok(format!(r"\\.\pipe\dswitch-{}", my_sid()?))
+    Ok(format!(r"\\.\pipe\jankykvm-{}", my_sid()?))
 }
 
-/// `%LOCALAPPDATA%\dswitch\data`, created if missing. Per-user profile dirs
+/// `%LOCALAPPDATA%\jankykvm\data`, created if missing. Per-user profile dirs
 /// inherit an ACL that only grants you, SYSTEM and Administrators.
 pub fn runtime_dir() -> Result<PathBuf, String> {
-    let d = dswitch_core::config::state_dir().ok_or("can't find %LOCALAPPDATA%")?;
+    let d = jankykvm_core::config::state_dir().ok_or("can't find %LOCALAPPDATA%")?;
     std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
     Ok(d)
 }
@@ -68,7 +68,7 @@ pub fn single_instance(dir: &Path) -> Result<File, String> {
     match f.try_lock() {
         Ok(()) => Ok(f),
         Err(std::fs::TryLockError::WouldBlock) => Err(format!(
-            "another `dswitch run` is already running (lock held on {})",
+            "another `jankykvm run` is already running (lock held on {})",
             path.display()
         )),
         Err(std::fs::TryLockError::Error(e)) => Err(format!("locking {}: {e}", path.display())),
@@ -254,7 +254,7 @@ pub fn serve(
         .spawn(move || {
             loop {
                 if let Err(e) = serve_one(&pipe, &stats, &to_loop) {
-                    eprintln!("dswitch: ipc: {e}");
+                    eprintln!("jankykvm: ipc: {e}");
                 }
                 // SAFETY: our pipe handle; ends the client's session so the
                 // instance can accept the next one.
@@ -340,7 +340,7 @@ fn verify_server(h: HANDLE) -> Result<(), String> {
     let theirs = process_user_sid(proc_.0)?;
     if theirs != my_sid()? {
         return Err(format!(
-            "refusing: the process serving the dswitch pipe (pid {pid}) runs as another user ({theirs}); possible pipe squatting"
+            "refusing: the process serving the jankykvm pipe (pid {pid}) runs as another user ({theirs}); possible pipe squatting"
         ));
     }
     Ok(())

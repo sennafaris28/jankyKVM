@@ -1,4 +1,4 @@
-dswitch soak: backend=mock cycles=10000 decisions=20000 wall=2.1s
+jankykvm soak: backend=mock cycles=10000 decisions=20000 wall=2.1s
 counters: Counters { usb_events: 20000, trigger_events: 20000, collapsed: 0, applies_ok: 20000, applies_noop: 0, applies_failed: 0, applies_refused: 0, dropped_rate_limited: 0, waited_for_unlock: 0, waited_for_resume: 0 }
 event→apply latency ms (p50,p95,max): Some((0, 0, 0))
 first sample: rss=4112KiB fds=4 threads=3; last: rss=4300KiB fds=4 threads=3

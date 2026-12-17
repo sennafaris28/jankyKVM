@@ -1,7 +1,7 @@
-//! Unix transport: `$XDG_RUNTIME_DIR/dswitch/` (macOS: `$TMPDIR/dswitch/`;
+//! Unix transport: `$XDG_RUNTIME_DIR/jankykvm/` (macOS: `$TMPDIR/jankykvm/`;
 //! 0700, must be ours) holds
 //! - `daemon.lock`: an exclusive `flock` (std `File::try_lock`); a second
-//!   `dswitch run` exits instead of fighting the first;
+//!   `jankykvm run` exits instead of fighting the first;
 //! - `ipc.sock`: a Unix socket (0600).
 //!
 //! Peer credentials aren't checked (`UnixStream::peer_cred` is unstable in
@@ -76,12 +76,12 @@ fn runtime_base() -> Result<PathBuf, String> {
     .into())
 }
 
-/// `<runtime base>/dswitch`, created 0700 if missing, checked either way.
+/// `<runtime base>/jankykvm`, created 0700 if missing, checked either way.
 pub fn runtime_dir() -> Result<PathBuf, String> {
     let base = runtime_base()?;
     let uid = my_uid()?;
     check_private_dir(&base, uid)?;
-    let dir = base.join("dswitch");
+    let dir = base.join("jankykvm");
     match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -109,7 +109,7 @@ pub fn single_instance(dir: &Path) -> Result<File, String> {
     match f.try_lock() {
         Ok(()) => Ok(f),
         Err(std::fs::TryLockError::WouldBlock) => Err(format!(
-            "another `dswitch run` is already running (lock held on {})",
+            "another `jankykvm run` is already running (lock held on {})",
             path.display()
         )),
         Err(std::fs::TryLockError::Error(e)) => Err(format!("locking {}: {e}", path.display())),
@@ -204,7 +204,7 @@ mod tests {
     #[test]
     fn rejects_shared_dir_and_unknown_commands() {
         let uid = my_uid().unwrap();
-        let base = std::env::temp_dir().join(format!("dswitch-ipc-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("jankykvm-ipc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::DirBuilder::new()
             .mode(0o755)

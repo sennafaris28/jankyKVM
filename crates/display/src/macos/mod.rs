@@ -17,8 +17,8 @@
 
 use std::time::{Duration, Instant};
 
-use dswitch_core::display::{Display, Mode, assign_keys, layout_matches, summarize};
-use dswitch_core::profile::Target;
+use jankykvm_core::display::{Display, Mode, assign_keys, layout_matches, summarize};
+use jankykvm_core::profile::Target;
 
 use crate::macplan::{self, MacOut};
 use crate::winplan::Place;

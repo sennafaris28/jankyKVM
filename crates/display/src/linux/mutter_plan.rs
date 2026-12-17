@@ -12,8 +12,8 @@
 
 use std::fmt::Write as _;
 
-use dswitch_core::display::Display;
-use dswitch_core::profile::{Target, TargetDisplay};
+use jankykvm_core::display::Display;
+use jankykvm_core::profile::{Target, TargetDisplay};
 
 use super::mutter::{RawLogical, RawMode, RawMonitor, RawState};
 use crate::DisplayError;
@@ -616,8 +616,8 @@ impl Plan {
 mod tests {
     use super::super::mutter::fixtures::*;
     use super::*;
-    use dswitch_core::config::{Config, Event};
-    use dswitch_core::profile::resolve;
+    use jankykvm_core::config::{Config, Event};
+    use jankykvm_core::profile::resolve;
 
     const PANEL: &str = "connector:eDP-1";
     const ASUS: &str = "edid:AUS:XG27AQDMG:FAKE00SERIAL";
@@ -654,8 +654,8 @@ mod tests {
         s
     }
 
-    fn placed(w: u32, h: u32, hz: f64, x: i32, y: i32) -> dswitch_core::placement::Placement {
-        dswitch_core::placement::Placement {
+    fn placed(w: u32, h: u32, hz: f64, x: i32, y: i32) -> jankykvm_core::placement::Placement {
+        jankykvm_core::placement::Placement {
             width: w,
             height: h,
             refresh_hz: hz,
@@ -669,15 +669,15 @@ mod tests {
         state: &RawState,
         c: &Config,
         ev: Event,
-        mem: &[(&str, dswitch_core::placement::Placement)],
+        mem: &[(&str, jankykvm_core::placement::Placement)],
     ) -> Plan {
         let cur = state.to_displays();
         let mut t = resolve(c, ev, &cur).unwrap();
-        let mut store = dswitch_core::placement::Placements::default();
+        let mut store = jankykvm_core::placement::Placements::default();
         for (k, p) in mem {
             store.displays.insert((*k).into(), p.clone());
         }
-        dswitch_core::placement::attach(&mut t, &store);
+        jankykvm_core::placement::attach(&mut t, &store);
         plan(state, &cur, &t).unwrap()
     }
 

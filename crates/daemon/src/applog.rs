@@ -2,7 +2,7 @@
 //! the keep/revert prompt received, and every restore. Lets a "it reverted on
 //! me" report be explained after the fact.
 //!
-//! `~/.local/state/dswitch/apply.log`, created 0600, rotated to `.1` at 1 MiB.
+//! `~/.local/state/jankykvm/apply.log`, created 0600, rotated to `.1` at 1 MiB.
 //! Contains display keys and layouts only. Lines are terminal-sanitised.
 //! Logging never fails an apply: on any I/O error it silently disables itself.
 
@@ -19,7 +19,7 @@ pub struct AppLog {
 
 impl AppLog {
     pub fn open() -> Self {
-        let Some(dir) = dswitch_core::config::state_dir() else {
+        let Some(dir) = jankykvm_core::config::state_dir() else {
             return Self {
                 file: None,
                 path: None,
@@ -64,7 +64,7 @@ impl AppLog {
         // Multi-line messages (error timelines) stay readable: indent continuations.
         let clean: String = msg
             .lines()
-            .map(|l| dswitch_core::usb::sanitize_for_terminal(l, 600))
+            .map(|l| jankykvm_core::usb::sanitize_for_terminal(l, 600))
             .collect::<Vec<_>>()
             .join("\n        ");
         if writeln!(f, "{ms} {} {clean}", std::process::id()).is_err() {

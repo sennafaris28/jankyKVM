@@ -11,8 +11,8 @@
 //! debounce → presence changed? → asleep? → resume hold-off → rate-limit
 //! tripped? → session locked? → settle delay → rate limit → act.
 
-use dswitch_core::config::{Config, Event};
-use dswitch_core::usb::{UsbDevice, UsbEvent};
+use jankykvm_core::config::{Config, Event};
+use jankykvm_core::usb::{UsbDevice, UsbEvent};
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -295,7 +295,7 @@ impl Pipeline {
             self.last_presence = present;
             self.counters.dropped_rate_limited += 1;
             self.log.push(
-                "ERROR: rate limit tripped earlier; ignoring this change (run `dswitch reload` to resume)"
+                "ERROR: rate limit tripped earlier; ignoring this change (run `jankykvm reload` to resume)"
                     .into(),
             );
             return Step::Idle;
@@ -346,7 +346,7 @@ impl Pipeline {
             self.counters.dropped_rate_limited += 1;
             self.log.push(format!(
                 "ERROR: {} display changes in the last minute (limit {}); STOPPED switching. \
-                 Check the cable/dock, then run `dswitch reload` or restart the daemon",
+                 Check the cable/dock, then run `jankykvm reload` or restart the daemon",
                 self.applies.len(),
                 self.cfg.safety.max_applies_per_minute
             ));

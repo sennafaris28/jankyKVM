@@ -1,16 +1,16 @@
-//! `dswitch run | stats | reload`.
+//! `jankykvm run | stats | reload`.
 
 use crate::Res;
 
 pub(crate) fn run(cfg_path: Option<std::path::PathBuf>) -> Res {
     let path = crate::config_cmd::resolve_path(cfg_path)?;
-    dswitch_daemon::run(path)?;
+    jankykvm_daemon::run(path)?;
     Ok(())
 }
 
 #[cfg(any(unix, windows))]
 fn ask(cmd: &str) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let line = dswitch_daemon::ipc::request(cmd)?;
+    let line = jankykvm_daemon::ipc::request(cmd)?;
     let v: serde_json::Value = serde_json::from_str(&line)?;
     if v["ok"] != serde_json::Value::Bool(true) {
         return Err(v["error"]
@@ -37,10 +37,10 @@ pub(crate) fn stats(json: bool) -> Res {
             .map(str::to_owned)
             .unwrap_or_else(|| v[k].to_string())
     };
-    let clean = |x: String| dswitch_core::usb::sanitize_for_terminal(&x, 300);
+    let clean = |x: String| jankykvm_core::usb::sanitize_for_terminal(&x, 300);
     let up = v["started_unix"]
         .as_u64()
-        .map(|t| dswitch_daemon::pipeline::unix_now().saturating_sub(t));
+        .map(|t| jankykvm_daemon::pipeline::unix_now().saturating_sub(t));
     println!(
         "daemon pid {}, up {}",
         v["pid"],
@@ -118,7 +118,7 @@ pub(crate) fn reload() -> Res {
     let v = ask("reload")?;
     println!(
         "{}",
-        dswitch_core::usb::sanitize_for_terminal(v["message"].as_str().unwrap_or("reloaded"), 500)
+        jankykvm_core::usb::sanitize_for_terminal(v["message"].as_str().unwrap_or("reloaded"), 500)
     );
     Ok(())
 }

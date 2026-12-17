@@ -358,7 +358,7 @@ impl Config {
                 || d.key.len() > 200
                 || d.key.chars().any(char::is_control)
             {
-                out.push(issue(k, "key must start with \"edid:\" or \"connector:\" (copy it from `dswitch display list`)"));
+                out.push(issue(k, "key must start with \"edid:\" or \"connector:\" (copy it from `jankykvm display list`)"));
             }
             if self.displays[..i].iter().any(|o| o.key == d.key) {
                 out.push(issue(k, "duplicate display key"));
@@ -505,9 +505,9 @@ impl Config {
 }
 
 const HEADER: &str = "\
-# dswitch config. Edit by hand or via `dswitch gui`; validated on load (unknown keys are errors).
+# jankykvm config. Edit by hand or via `jankykvm gui`; validated on load (unknown keys are errors).
 #
-# Display keys come from `dswitch display list`.
+# Display keys come from `jankykvm display list`.
 # Actions per display, per event:
 #   leave            don't touch this monitor
 #   enable           turn on (keep current/remembered mode + position)
@@ -516,11 +516,11 @@ const HEADER: &str = "\
 #   mirror:<key>     mirror another monitor
 ";
 
-/// Per-user config path: `~/.config/dswitch/config.toml` on Linux,
-/// `~/Library/Application Support/dswitch/config.toml` on macOS,
-/// `%APPDATA%\dswitch\config\config.toml` on Windows.
+/// Per-user config path: `~/.config/jankykvm/config.toml` on Linux,
+/// `~/Library/Application Support/jankykvm/config.toml` on macOS,
+/// `%APPDATA%\jankykvm\config\config.toml` on Windows.
 pub fn default_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", "dswitch").map(|d| d.config_dir().join("config.toml"))
+    directories::ProjectDirs::from("", "", "jankykvm").map(|d| d.config_dir().join("config.toml"))
 }
 
 /// Write `bytes` to `path` atomically: a 0600 temp file in the same directory,
@@ -552,10 +552,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
-/// Per-user state dir for logs: `~/.local/state/dswitch` on Linux. macOS and
+/// Per-user state dir for logs: `~/.local/state/jankykvm` on Linux. macOS and
 /// Windows have no "state" dir in `directories`, so they use the local data dir.
 pub fn state_dir() -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", "dswitch")
+    directories::ProjectDirs::from("", "", "jankykvm")
         .map(|d| d.state_dir().unwrap_or(d.data_local_dir()).to_path_buf())
 }
 
@@ -775,7 +775,7 @@ never_disable_all = true
     #[test]
     fn save_is_0600_and_world_writable_is_refused() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("dswitch-cfg-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jankykvm-cfg-test-{}", std::process::id()));
         let path = dir.join("config.toml");
         let c = Config::from_toml(SPEC_EXAMPLE).unwrap();
         c.save(&path).unwrap();

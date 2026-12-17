@@ -7,7 +7,7 @@
 "tu": "µs",
 "Mtu": "s",
 "tuth": 10,
-"cmd": "./target/release/dswitch-soak --cycles 2000 --out soak-results/dhat-mock-2000.csv",
+"cmd": "./target/release/jankykvm-soak --cycles 2000 --out soak-results/dhat-mock-2000.csv",
 "pid": 2729678,
 "tg": 800114,
 "te": 801988,

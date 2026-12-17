@@ -3,8 +3,8 @@
 //! single-flight (never two applies at once) and apply counts.
 
 use crate::{ApplyMode, ApplyReport, DisplayBackend, DisplayError, RestoreReport, Snapshot};
-use dswitch_core::display::{Display, Mode};
-use dswitch_core::profile::Target;
+use jankykvm_core::display::{Display, Mode};
+use jankykvm_core::profile::Target;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;

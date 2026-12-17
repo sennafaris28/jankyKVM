@@ -1142,89 +1142,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dswitch"
-version = "0.1.0"
-dependencies = [
- "clap",
- "dhat",
- "directories",
- "dswitch-core",
- "dswitch-daemon",
- "dswitch-display",
- "dswitch-usb",
- "serde_json",
-]
-
-[[package]]
-name = "dswitch-core"
-version = "0.1.0"
-dependencies = [
- "directories",
- "serde",
- "toml",
-]
-
-[[package]]
-name = "dswitch-daemon"
-version = "0.1.0"
-dependencies = [
- "core-foundation-sys",
- "dswitch-core",
- "dswitch-display",
- "dswitch-usb",
- "io-kit-sys",
- "libc",
- "serde",
- "serde_json",
- "windows-sys 0.61.2",
- "zbus",
-]
-
-[[package]]
-name = "dswitch-display"
-version = "0.1.0"
-dependencies = [
- "dswitch-core",
- "windows-sys 0.61.2",
- "zbus",
-]
-
-[[package]]
-name = "dswitch-gui"
-version = "0.1.0"
-dependencies = [
- "dswitch-core",
- "dswitch-daemon",
- "dswitch-display",
- "dswitch-usb",
- "serde_json",
- "slint",
- "slint-build",
- "zbus",
-]
-
-[[package]]
-name = "dswitch-soak"
-version = "0.1.0"
-dependencies = [
- "clap",
- "dhat",
- "dswitch-core",
- "dswitch-daemon",
- "dswitch-display",
- "dswitch-usb",
-]
-
-[[package]]
-name = "dswitch-usb"
-version = "0.1.0"
-dependencies = [
- "dswitch-core",
- "futures-lite",
- "nusb",
-]
-
-[[package]]
 name = "dtor"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2466,6 +2383,89 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
+name = "jankykvm"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "dhat",
+ "directories",
+ "jankykvm-core",
+ "jankykvm-daemon",
+ "jankykvm-display",
+ "jankykvm-usb",
+ "serde_json",
+]
+
+[[package]]
+name = "jankykvm-core"
+version = "0.1.0"
+dependencies = [
+ "directories",
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "jankykvm-daemon"
+version = "0.1.0"
+dependencies = [
+ "core-foundation-sys",
+ "io-kit-sys",
+ "jankykvm-core",
+ "jankykvm-display",
+ "jankykvm-usb",
+ "libc",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+ "zbus",
+]
+
+[[package]]
+name = "jankykvm-display"
+version = "0.1.0"
+dependencies = [
+ "jankykvm-core",
+ "windows-sys 0.61.2",
+ "zbus",
+]
+
+[[package]]
+name = "jankykvm-gui"
+version = "0.1.0"
+dependencies = [
+ "jankykvm-core",
+ "jankykvm-daemon",
+ "jankykvm-display",
+ "jankykvm-usb",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "zbus",
+]
+
+[[package]]
+name = "jankykvm-soak"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "dhat",
+ "jankykvm-core",
+ "jankykvm-daemon",
+ "jankykvm-display",
+ "jankykvm-usb",
+]
+
+[[package]]
+name = "jankykvm-usb"
+version = "0.1.0"
+dependencies = [
+ "futures-lite",
+ "jankykvm-core",
+ "nusb",
+]
 
 [[package]]
 name = "jni"

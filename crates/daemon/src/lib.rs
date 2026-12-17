@@ -1,4 +1,4 @@
-//! `dswitch run`: watch USB, apply profiles on trigger changes.
+//! `jankykvm run`: watch USB, apply profiles on trigger changes.
 //!
 //! **Threads, not tokio.** One event-loop thread owns all decisions and is the
 //! only place that applies, so single-flight comes from the structure rather
@@ -30,11 +30,11 @@ use session_macos::{CgSession as OsProbe, watch_sleep};
 #[cfg(windows)]
 use session_windows::{Wts as OsProbe, watch_sleep};
 
-use dswitch_core::config::{Config, Event};
-use dswitch_core::display::summarize;
-use dswitch_core::placement::{self, Placements};
-use dswitch_core::usb::{UsbDevice, UsbEvent};
-use dswitch_display::{ApplyMode, DisplayBackend};
+use jankykvm_core::config::{Config, Event};
+use jankykvm_core::display::summarize;
+use jankykvm_core::placement::{self, Placements};
+use jankykvm_core::usb::{UsbDevice, UsbEvent};
+use jankykvm_display::{ApplyMode, DisplayBackend};
 use pipeline::{Outcome, Pipeline, SessionProbe, Step};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -73,7 +73,7 @@ pub fn execute(
         Ok(c) => c,
         Err(e) => return Outcome::Failed(format!("reading displays: {e}")),
     };
-    let mut target = match dswitch_core::profile::resolve(cfg, event, &current) {
+    let mut target = match jankykvm_core::profile::resolve(cfg, event, &current) {
         Ok(t) => t,
         Err(e) => return Outcome::Refused(e.to_string()),
     };
@@ -133,7 +133,7 @@ static LOG_FILE: std::sync::OnceLock<Mutex<std::fs::File>> = std::sync::OnceLock
 const LOG_ROTATE_BYTES: u64 = 1024 * 1024;
 
 /// Send the daemon's log lines to `path` (0600, appended) instead of stderr.
-/// For `dswitchd` on Windows, which has no console. If the file is over 1 MiB
+/// For `jankykvmd` on Windows, which has no console. If the file is over 1 MiB
 /// it's moved to `<path>.old` first, so it can't grow without bound across
 /// restarts. Call once, before [`run`].
 pub fn log_to_file(path: &std::path::Path) -> Result<(), String> {
@@ -159,13 +159,13 @@ pub fn log_to_file(path: &std::path::Path) -> Result<(), String> {
 /// launchd log file on macOS) or to the [`log_to_file`] file. USB serials
 /// never get here: the pipeline only logs VID:PID and port.
 fn stderr_log(l: String) {
-    let line = dswitch_core::usb::sanitize_for_terminal(&l, 2000);
+    let line = jankykvm_core::usb::sanitize_for_terminal(&l, 2000);
     match LOG_FILE.get().and_then(|m| m.lock().ok()) {
         Some(mut f) => {
             use std::io::Write;
-            let _ = writeln!(f, "{} dswitch: {line}", pipeline::unix_now());
+            let _ = writeln!(f, "{} jankykvm: {line}", pipeline::unix_now());
         }
-        None => eprintln!("dswitch: {line}"),
+        None => eprintln!("jankykvm: {line}"),
     }
 }
 
@@ -178,7 +178,7 @@ pub fn user_sid() -> Result<String, String> {
 
 /// Feed a watcher's events into the loop from its own thread. Each event is
 /// sent with the device list right after it.
-pub fn spawn_usb<W: dswitch_usb::UsbWatcher + Send + 'static>(
+pub fn spawn_usb<W: jankykvm_usb::UsbWatcher + Send + 'static>(
     mut watcher: W,
     tx: std::sync::mpsc::Sender<Msg>,
 ) -> Result<(), String> {
@@ -201,16 +201,16 @@ pub fn spawn_usb<W: dswitch_usb::UsbWatcher + Send + 'static>(
         .map_err(|e| format!("spawning USB thread: {e}"))
 }
 
-/// `dswitch run`: wire up the real USB watcher, display backend, logind gates
+/// `jankykvm run`: wire up the real USB watcher, display backend, logind gates
 /// and IPC, then run the loop. Returns only on a fatal error or shutdown.
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub fn run(config_path: PathBuf) -> Result<(), String> {
-    use dswitch_usb::UsbWatcher;
+    use jankykvm_usb::UsbWatcher;
 
     let cfg = Config::load(&config_path).map_err(|e| e.to_string())?;
     let dir = ipc::runtime_dir()?;
     let _instance = ipc::single_instance(&dir)?;
-    let backend = dswitch_display::detect().map_err(|e| e.to_string())?;
+    let backend = jankykvm_display::detect().map_err(|e| e.to_string())?;
     let os_probe = OsProbe::new()?;
     let probe: &dyn SessionProbe = if cfg.safety.skip_while_locked {
         match os_probe.locked() {
@@ -237,7 +237,7 @@ pub fn run(config_path: PathBuf) -> Result<(), String> {
         let _ = sleep_tx.send(Msg::Sleep(b));
     })?;
 
-    let watcher = dswitch_usb::NusbWatcher::new().map_err(|e| e.to_string())?;
+    let watcher = jankykvm_usb::NusbWatcher::new().map_err(|e| e.to_string())?;
     let devices = watcher.devices();
     spawn_usb(watcher, tx.clone())?;
 
@@ -282,7 +282,7 @@ pub fn run(config_path: PathBuf) -> Result<(), String> {
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 pub fn run(_config_path: PathBuf) -> Result<(), String> {
-    Err("`dswitch run` isn't available on this OS".into())
+    Err("`jankykvm run` isn't available on this OS".into())
 }
 
 /// Everything the loop needs besides its inbox.
@@ -293,7 +293,7 @@ pub struct Daemon<'a> {
     pub config_path: PathBuf,
     /// `None` in tests: placements are learned in memory only.
     pub placements: Option<PathBuf>,
-    /// Append real applies to `~/.local/state/dswitch/apply.log` (off in tests/soak).
+    /// Append real applies to `~/.local/state/jankykvm/apply.log` (off in tests/soak).
     pub write_apply_log: bool,
     /// Bumped after every finished apply decision (soak harness pacing).
     pub act_counter: Option<Arc<std::sync::atomic::AtomicU64>>,
@@ -440,7 +440,7 @@ impl Daemon<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dswitch_display::mock::MockDisplayBackend;
+    use jankykvm_display::mock::MockDisplayBackend;
     use pipeline::NeverLocked;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
