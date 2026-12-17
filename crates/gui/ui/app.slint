@@ -1,0 +1,378 @@
+// dswitch settings UI. Presentation only: every decision (validation, display
+// matching, config writes, applying) happens in Rust via the `Ui` callbacks.
+
+import { Button, CheckBox, ComboBox, LineEdit, ListView, Switch, TabWidget,
+         AboutSlint, ScrollView, HorizontalBox, VerticalBox, Palette } from "std-widgets.slint";
+
+export struct DeviceRow {
+    key: string,
+    name: string,
+    manufacturer: string,
+    vidpid: string,
+    serial: string,
+    connected: bool,
+    trigger: bool,
+    highlight: bool,
+}
+
+export struct MonitorRow {
+    key: string,
+    nickname: string,
+    model: string,
+    connector: string,
+    mode: string,
+    state: string,
+    connected: bool,
+    can-identify: bool,
+    options: [string],
+    on-connect: int,
+    on-disconnect: int,
+    error: string,
+}
+
+export enum BannerKind { none, info, ok, error }
+
+export global Ui {
+    // Trigger screen
+    in property <[DeviceRow]> devices;
+    in-out property <bool> show-all;
+    in property <bool> usb-identify-active;
+    in property <string> usb-identify-text;
+    // Monitors screen
+    in property <[MonitorRow]> monitors;
+    in property <bool> config-valid: true;
+    in property <bool> dirty;
+    in property <string> config-path;
+    // Test with auto-revert
+    in property <bool> busy;
+    in property <bool> confirming;
+    in property <int> revert-in;
+    // Status screen
+    in property <string> daemon;
+    in property <string> backend;
+    in property <string> last-event;
+    in property <string> last-apply;
+    in property <string> metrics;
+    in property <string> counters;
+    // Shared
+    in property <string> banner;
+    in property <BannerKind> banner-kind;
+    in-out property <int> tab;
+    in property <string> version;
+
+    callback toggle-trigger(string, bool);
+    callback show-all-changed(bool);
+    callback usb-identify(bool);
+    callback nickname-edited(int, string);
+    callback action-changed(int, bool, int);
+    callback identify-monitor(int);
+    callback refresh-displays();
+    callback test(bool);
+    callback keep();
+    callback revert();
+    callback save();
+    callback discard();
+}
+
+// A coloured dot that is never the only signal: callers always pair it with text.
+component Dot inherits Rectangle {
+    in property <bool> on;
+    width: 10px;
+    height: 10px;
+    border-radius: 5px;
+    background: on ? #22a06b : #8a8a8a;
+    accessible-role: none;
+}
+
+component Banner inherits Rectangle {
+    visible: Ui.banner != "";
+    height: self.visible ? txt.preferred-height + 16px : 0px;
+    border-radius: 6px;
+    background: Ui.banner-kind == BannerKind.error ? #c4314b33
+              : Ui.banner-kind == BannerKind.ok ? #22a06b33 : #3b82f633;
+    txt := Text {
+        x: 10px;
+        width: parent.width - 20px;
+        text: (Ui.banner-kind == BannerKind.error ? "Error: " : "") + Ui.banner;
+        wrap: word-wrap;
+        vertical-alignment: center;
+        accessible-role: text;
+    }
+}
+
+component TriggerScreen inherits VerticalBox {
+    Text {
+        text: "Tick the USB device(s) that act as the switch. Any ticked device counts (OR).";
+        wrap: word-wrap;
+    }
+    HorizontalBox {
+        padding: 0px;
+        Switch {
+            text: "Show all devices (hubs, Bluetooth, webcams…)";
+            checked <=> Ui.show-all;
+            toggled => { Ui.show-all-changed(self.checked); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Button {
+            text: Ui.usb-identify-active ? "Cancel identify" : "Identify: unplug + replug…";
+            clicked => { Ui.usb-identify(!Ui.usb-identify-active); }
+        }
+    }
+    if Ui.usb-identify-active || Ui.usb-identify-text != "": Text {
+        text: Ui.usb-identify-text;
+        wrap: word-wrap;
+        font-weight: 600;
+    }
+    ListView {
+        vertical-stretch: 1;
+        for d in Ui.devices: Rectangle {
+            height: row.preferred-height;
+            background: d.highlight ? #f5a52433 : transparent;
+            opacity: d.connected ? 1.0 : 0.6;
+            row := HorizontalBox {
+                CheckBox {
+                    checked: d.trigger;
+                    accessible-label: "Use " + d.name + " as trigger";
+                    toggled => { Ui.toggle-trigger(d.key, self.checked); }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text { text: d.name; font-weight: 600; }
+                    Text {
+                        text: d.manufacturer + "   " + d.vidpid + (d.serial != "" ? "   serial " + d.serial : "");
+                        color: Palette.foreground.transparentize(0.35);
+                        font-size: 0.85rem;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+                    width: 130px;
+                    Dot { on: d.connected; y: (parent.height - self.height) / 2; }
+                    Text {
+                        text: d.connected ? "connected" : "not connected";
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+component MonitorsScreen inherits VerticalBox {
+    Text {
+        text: "One row per physical monitor. Configured monitors that aren't connected stay here, greyed out.";
+        wrap: word-wrap;
+    }
+    HorizontalBox {
+        padding: 0px;
+        Text { text: "Nickname"; width: 150px; font-weight: 600; }
+        Text { text: "Monitor"; horizontal-stretch: 1; font-weight: 600; }
+        Text { text: "On connect"; width: 210px; font-weight: 600; }
+        Text { text: "On disconnect"; width: 210px; font-weight: 600; }
+        Rectangle { width: 90px; }
+    }
+    ListView {
+        vertical-stretch: 1;
+        for m[i] in Ui.monitors: Rectangle {
+            height: col.preferred-height;
+            opacity: m.connected ? 1.0 : 0.6;
+            col := VerticalBox {
+                HorizontalBox {
+                    padding: 0px;
+                    LineEdit {
+                        width: 150px;
+                        text: m.nickname;
+                        placeholder-text: "nickname";
+                        accessible-label: "Nickname for " + m.model;
+                        edited(t) => { Ui.nickname-edited(i, t); }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text { text: m.model; font-weight: 600; overflow: elide; }
+                        Text {
+                            text: m.connector + "  ·  " + m.mode + "  ·  " + m.state;
+                            color: Palette.foreground.transparentize(0.35);
+                            font-size: 0.85rem;
+                            overflow: elide;
+                        }
+                    }
+                    ComboBox {
+                        width: 210px;
+                        model: m.options;
+                        current-index: m.on-connect;
+                        accessible-label: "On connect action for " + m.model;
+                        selected => { Ui.action-changed(i, true, self.current-index); }
+                    }
+                    ComboBox {
+                        width: 210px;
+                        model: m.options;
+                        current-index: m.on-disconnect;
+                        accessible-label: "On disconnect action for " + m.model;
+                        selected => { Ui.action-changed(i, false, self.current-index); }
+                    }
+                    Button {
+                        width: 90px;
+                        text: "Identify";
+                        enabled: m.can-identify && !Ui.busy;
+                        clicked => { Ui.identify-monitor(i); }
+                    }
+                }
+                if m.error != "": Text {
+                    text: "⚠ " + m.error;
+                    color: #c4314b;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+    HorizontalBox {
+        padding: 0px;
+        Button {
+            text: "Test \"on connect\" now";
+            enabled: !Ui.busy && !Ui.confirming && Ui.config-valid;
+            clicked => { Ui.test(true); }
+        }
+        Button {
+            text: "Test \"on disconnect\" now";
+            enabled: !Ui.busy && !Ui.confirming && Ui.config-valid;
+            clicked => { Ui.test(false); }
+        }
+        Button {
+            text: "Refresh";
+            enabled: !Ui.busy && !Ui.confirming;
+            clicked => { Ui.refresh-displays(); }
+        }
+    }
+    if Ui.confirming: Rectangle {
+        height: keep-row.preferred-height;
+        border-radius: 6px;
+        background: #f5a52433;
+        keep-row := HorizontalBox {
+            Text {
+                text: "Keep these display settings? Reverting in \{Ui.revert-in} s…";
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                font-weight: 600;
+            }
+            Button { text: "Keep"; primary: true; clicked => { Ui.keep(); } }
+            Button { text: "Revert now"; clicked => { Ui.revert(); } }
+        }
+    }
+}
+
+component StatusScreen inherits VerticalBox {
+    alignment: start;
+    for line in [
+        { k: "Daemon", v: Ui.daemon },
+        { k: "Display backend", v: Ui.backend },
+        { k: "Last event", v: Ui.last-event },
+        { k: "Last apply", v: Ui.last-apply },
+        { k: "Process", v: Ui.metrics },
+        { k: "Counters", v: Ui.counters },
+    ]: HorizontalLayout {
+        spacing: 12px;
+        Text { text: line.k; width: 130px; font-weight: 600; }
+        Text { text: line.v; wrap: word-wrap; horizontal-stretch: 1; }
+    }
+    Text {
+        text: "Refreshed every 3 s from `dswitch stats` while this window is open.";
+        color: Palette.foreground.transparentize(0.4);
+        font-size: 0.85rem;
+    }
+}
+
+component AboutScreen inherits VerticalBox {
+    alignment: start;
+    Text { text: "dswitch " + Ui.version; font-size: 1.4rem; font-weight: 700; }
+    Text {
+        text: "USB-triggered display switcher (\"poor man's KVM\"). Licensed MIT OR Apache-2.0.\nThis settings window edits the config file and asks the daemon to reload it; closing it never stops the daemon.";
+        wrap: word-wrap;
+    }
+    // Required by the Slint Royalty-free 2.0 license, §2(a).
+    AboutSlint { max-height: 220px; }
+}
+
+export component AppWindow inherits Window {
+    title: "dswitch settings";
+    icon: @image-url("icon.svg");
+    min-width: 860px;
+    min-height: 560px;
+    preferred-width: 980px;
+    preferred-height: 640px;
+
+    VerticalBox {
+        Banner { }
+        TabWidget {
+            vertical-stretch: 1;
+            current-index <=> Ui.tab;
+            Tab { title: "Trigger device"; TriggerScreen { } }
+            Tab { title: "Monitors"; MonitorsScreen { } }
+            Tab { title: "Status"; StatusScreen { } }
+            Tab { title: "About"; AboutScreen { } }
+        }
+        HorizontalBox {
+            padding: 0px;
+            Text {
+                text: Ui.config-path + (Ui.dirty ? "   (unsaved changes)" : "");
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+                color: Palette.foreground.transparentize(0.35);
+            }
+            Button {
+                text: "Discard changes";
+                enabled: Ui.dirty && !Ui.busy && !Ui.confirming;
+                clicked => { Ui.discard(); }
+            }
+            Button {
+                text: "Save";
+                primary: true;
+                enabled: Ui.dirty && Ui.config-valid && !Ui.busy && !Ui.confirming;
+                clicked => { Ui.save(); }
+            }
+        }
+    }
+}
+
+// Flashed full-screen on one physical output for ~2 s by "Identify".
+export component IdentifyWindow inherits Window {
+    in property <string> label;
+    in property <string> detail;
+    title: "dswitch identify";
+    no-frame: true;
+    background: #000000e0;
+    VerticalLayout {
+        alignment: center;
+        Text {
+            text: label;
+            font-size: 140px;
+            font-weight: 800;
+            color: white;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: detail;
+            font-size: 36px;
+            color: white;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+export component Tray inherits SystemTrayIcon {
+    icon: @image-url("icon.svg");
+    tooltip: "dswitch";
+    title: "dswitch";
+    callback open-settings();
+    callback about();
+    callback quit();
+    clicked => { root.open-settings(); }
+    Menu {
+        MenuItem { title: "Open settings"; activated => { root.open-settings(); } }
+        MenuItem { title: "About dswitch"; activated => { root.about(); } }
+        MenuItem { title: "Quit settings (daemon keeps running)"; activated => { root.quit(); } }
+    }
+}

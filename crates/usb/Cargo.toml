@@ -1,0 +1,19 @@
+[package]
+name = "dswitch-usb"
+description = "UsbWatcher trait + nusb-backed implementation + mock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+dswitch-core = { path = "../core" }
+# Hotplug + enumeration on Linux (udev netlink), Windows (CM notifications), macOS (IOKit).
+# No libusb, no async runtime required.
+nusb = { version = "0.2.9", default-features = false }
+# Only for `stream::block_on`, to drive nusb's HotplugWatch stream from a plain thread.
+futures-lite = { version = "2.6", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

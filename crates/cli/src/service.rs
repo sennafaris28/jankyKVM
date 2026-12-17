@@ -1,0 +1,1162 @@
+//! `dswitch service install | uninstall`: per-user autostart for the daemon
+//! and the tray icon, on all three OSes.
+//!
+//! | OS | daemon | tray (`dswitch-gui --hidden`) |
+//! |---|---|---|
+//! | Linux | systemd user unit `dswitch.service` (`daemon-reload` + `enable` + `restart`) | XDG autostart `dswitch-gui.desktop` |
+//! | macOS | LaunchAgent `dswitch.daemon` (`launchctl bootstrap gui/<uid>`) | LaunchAgent `dswitch.gui` |
+//! | Windows | Task Scheduler at-logon task `dswitch-daemon` running `dswitchd.exe` (no console) | task `dswitch-gui` |
+//!
+//! Nothing here runs as root/admin or as SYSTEM: display changes must happen
+//! in the user's own session.
+//!
+//! Planning is pure ([`plan_install`], [`plan_uninstall`] → a list of
+//! [`Step`]s), so all three OSes are unit-tested on Linux, and `--dry-run`
+//! prints exactly the steps that would run. Execution never uses a shell:
+//! `systemctl` / `launchctl` / `schtasks` are absolute paths, checked to be
+//! system-owned and not writable by others, called with argument arrays.
+//!
+//! Binaries are copied to a per-user directory first (Linux `~/.local/bin`,
+//! macOS `~/Library/Application Support/dswitch/bin`, Windows
+//! `%LOCALAPPDATA%\Programs\dswitch`), so the service never points into a
+//! build tree. Copies go through a temp file + rename, which also works while
+//! the old binary is running.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use crate::Res;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Os {
+    Linux,
+    Mac,
+    Windows,
+}
+
+/// What the plan is built from. Discovered from the real system by
+/// [`Env::discover`]; built by hand in tests.
+#[derive(Debug, Clone)]
+pub struct Env {
+    pub os: Os,
+    pub home: PathBuf,
+    /// Per-user config dir root (Linux `~/.config`, honours XDG_CONFIG_HOME).
+    pub config_home: PathBuf,
+    /// Where binaries are installed.
+    pub bin_dir: PathBuf,
+    /// The running `dswitch` binary.
+    pub exe: PathBuf,
+    /// `dswitch-gui` next to it, if built.
+    pub gui: Option<PathBuf>,
+    /// `dswitchd` next to it, if built (required on Windows).
+    pub daemon: Option<PathBuf>,
+    /// `--config` passed to `dswitch`, baked into the service command line.
+    pub config: Option<PathBuf>,
+    /// dswitch's own config dir and state dir (for `--purge`).
+    pub config_dir: Option<PathBuf>,
+    pub state_dir: Option<PathBuf>,
+    /// macOS: our uid (for `gui/<uid>`).
+    pub uid: Option<u32>,
+    /// Windows: our SID (task principal) and `%SystemRoot%`.
+    pub sid: Option<String>,
+    pub system_root: Option<PathBuf>,
+}
+
+/// One action. `Run` failures abort unless `may_fail`; `Remove*` of a missing
+/// path is fine.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step {
+    Mkdir(PathBuf),
+    /// Copy a binary (temp + rename, 0755 on Unix).
+    CopyExe {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    /// Write a file (0600 on Unix: only we read our own unit files).
+    Write {
+        path: PathBuf,
+        contents: Vec<u8>,
+    },
+    Remove(PathBuf),
+    /// Remove a whole directory (`--purge` only; must end in a `dswitch`
+    /// path component).
+    RemoveDir(PathBuf),
+    Run {
+        exe: PathBuf,
+        args: Vec<String>,
+        may_fail: bool,
+    },
+}
+
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Step::Mkdir(p) => write!(f, "mkdir -p {}", p.display()),
+            Step::CopyExe { from, to } => {
+                write!(f, "copy {} -> {}", from.display(), to.display())
+            }
+            Step::Write { path, contents } => {
+                write!(f, "write {} ({} bytes)", path.display(), contents.len())
+            }
+            Step::Remove(p) => write!(f, "remove {}", p.display()),
+            Step::RemoveDir(p) => write!(f, "remove dir {} (recursive)", p.display()),
+            Step::Run {
+                exe,
+                args,
+                may_fail,
+            } => {
+                write!(f, "run {}", exe.display())?;
+                for a in args {
+                    write!(f, " {a}")?;
+                }
+                if *may_fail {
+                    f.write_str("   (failure ignored)")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+pub const UNIT: &str = "dswitch.service";
+pub const DESKTOP: &str = "dswitch-gui.desktop";
+pub const MAC_DAEMON: &str = "dswitch.daemon";
+pub const MAC_GUI: &str = "dswitch.gui";
+pub const WIN_DAEMON: &str = "dswitch-daemon";
+pub const WIN_GUI: &str = "dswitch-gui";
+
+fn exe_name(os: Os, base: &str) -> String {
+    if os == Os::Windows {
+        format!("{base}.exe")
+    } else {
+        base.to_owned()
+    }
+}
+
+/// Paths in unit/desktop files get no escaping: anything outside this set is
+/// refused instead (systemd and the desktop-entry spec both give meaning to
+/// `%`, `$`, `\`, quotes…). Spaces are allowed and the value is quoted.
+/// Windows paths may also have `\`, `:` and `()` (`Program Files (x86)`).
+fn plain_path(os: Os, p: &Path) -> Result<String, String> {
+    let s = p
+        .to_str()
+        .ok_or_else(|| format!("{}: not valid UTF-8", p.display()))?;
+    let win_abs = os == Os::Windows
+        && s.as_bytes().get(1..3) == Some(b":\\")
+        && s.as_bytes()[0].is_ascii_alphabetic();
+    if !(win_abs || (os != Os::Windows && s.starts_with('/'))) {
+        return Err(format!("{s}: not an absolute path"));
+    }
+    let extra = if os == Os::Windows { ":\\()" } else { "" };
+    if let Some(c) = s
+        .chars()
+        .find(|c| !(c.is_ascii_alphanumeric() || " /._-+@".contains(*c) || extra.contains(*c)))
+    {
+        return Err(format!(
+            "{s}: contains {c:?}; install into a path without special characters"
+        ));
+    }
+    Ok(s.to_owned())
+}
+
+/// `"a b"` when needed (systemd ExecStart and desktop Exec quote alike).
+fn quoted(s: &str) -> String {
+    if s.contains(' ') {
+        format!("\"{s}\"")
+    } else {
+        s.to_owned()
+    }
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn config_args(env: &Env) -> Result<Vec<String>, String> {
+    match &env.config {
+        Some(c) => Ok(vec!["--config".into(), plain_path(env.os, c)?]),
+        None => Ok(vec![]),
+    }
+}
+
+// ---------------------------------------------------------------- Linux ---
+
+pub fn systemd_unit(exe: &Path, config: &[String]) -> Result<String, String> {
+    let mut cmd = quoted(&plain_path(Os::Linux, exe)?);
+    cmd += " run";
+    for a in config {
+        cmd += " ";
+        cmd += &quoted(a);
+    }
+    Ok(format!(
+        "# Installed by `dswitch service install`; removed by `dswitch service uninstall`.
+[Unit]
+Description=dswitch: USB-triggered display switcher
+# Needs the graphical session (Mutter D-Bus); stops with it at logout.
+After=graphical-session.target
+PartOf=graphical-session.target
+# A crash loop gives up after 3 tries in 2 minutes instead of spinning.
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=simple
+ExecStart={cmd}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
+"
+    ))
+}
+
+pub fn desktop_entry(gui: &Path, config: &[String]) -> Result<String, String> {
+    let mut cmd = quoted(&plain_path(Os::Linux, gui)?);
+    for a in config {
+        cmd += " ";
+        cmd += &quoted(a);
+    }
+    cmd += " --hidden";
+    Ok(format!(
+        "[Desktop Entry]
+Type=Application
+Name=dswitch tray
+Comment=dswitch settings and tray icon (installed by dswitch service install)
+Exec={cmd}
+Icon=video-display
+Terminal=false
+X-GNOME-Autostart-enabled=true
+"
+    ))
+}
+
+// ---------------------------------------------------------------- macOS ---
+
+pub fn launch_agent(label: &str, args: &[String], keep_alive: bool, log: Option<&Path>) -> String {
+    let mut s = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+"#,
+    );
+    s += &format!("  <key>Label</key><string>{}</string>\n", xml_escape(label));
+    s += "  <key>ProgramArguments</key>\n  <array>\n";
+    for a in args {
+        s += &format!("    <string>{}</string>\n", xml_escape(a));
+    }
+    s += "  </array>\n";
+    s += "  <key>RunAtLoad</key><true/>\n";
+    if keep_alive {
+        // Restart only after a crash/error exit, at most every 10 s.
+        s += "  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n";
+        s += "  <key>ThrottleInterval</key><integer>10</integer>\n";
+    }
+    // Only in a logged-in GUI session (display changes need one).
+    s += "  <key>LimitLoadToSessionType</key><string>Aqua</string>\n";
+    s += "  <key>ProcessType</key><string>Interactive</string>\n";
+    if let Some(l) = log {
+        let l = xml_escape(&l.display().to_string());
+        s += &format!("  <key>StandardErrorPath</key><string>{l}</string>\n");
+        s += &format!("  <key>StandardOutPath</key><string>{l}</string>\n");
+    }
+    s += "</dict>\n</plist>\n";
+    s
+}
+
+// -------------------------------------------------------------- Windows ---
+
+/// Task Scheduler 1.2 XML: at logon of this user, as this user (interactive
+/// token, least privilege), no time limit, not stopped on battery, one
+/// instance. Daemon: restarted 3× on failure.
+pub fn task_xml(sid: &str, command: &str, args: &str, restart: bool, what: &str) -> String {
+    let restart = if restart {
+        "    <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>\n"
+    } else {
+        ""
+    };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>{what} (installed by dswitch service install)</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{sid}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{sid}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+{restart}    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{}</Command>
+      <Arguments>{}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#,
+        xml_escape(command),
+        xml_escape(args),
+        sid = xml_escape(sid),
+        what = xml_escape(what),
+    )
+}
+
+/// `schtasks /XML` wants UTF-16 (LE, with BOM) to match the declaration.
+pub fn utf16le_bom(s: &str) -> Vec<u8> {
+    let mut v = vec![0xff, 0xfe];
+    for u in s.encode_utf16() {
+        v.extend_from_slice(&u.to_le_bytes());
+    }
+    v
+}
+
+fn win_args(config: &[String], extra: &[&str]) -> String {
+    let mut v: Vec<String> = extra.iter().map(|s| (*s).to_owned()).collect();
+    v.extend(config.iter().map(|a| quoted(a)));
+    v.join(" ")
+}
+
+// ------------------------------------------------------------- planning ---
+
+fn tool(env: &Env, name: &str) -> Result<PathBuf, String> {
+    Ok(match (env.os, name) {
+        (Os::Linux, "systemctl") => PathBuf::from("/usr/bin/systemctl"),
+        (Os::Mac, "launchctl") => PathBuf::from("/bin/launchctl"),
+        (Os::Windows, "schtasks") => env
+            .system_root
+            .as_ref()
+            .ok_or("SystemRoot is not set")?
+            .join("System32")
+            .join("schtasks.exe"),
+        _ => return Err(format!("no {name} on this OS")),
+    })
+}
+
+fn run(exe: &Path, args: &[&str], may_fail: bool) -> Step {
+    Step::Run {
+        exe: exe.to_path_buf(),
+        args: args.iter().map(|s| (*s).to_owned()).collect(),
+        may_fail,
+    }
+}
+
+fn copy(env: &Env, from: &Path, base: &str) -> (Step, PathBuf) {
+    let to = env.bin_dir.join(exe_name(env.os, base));
+    (
+        Step::CopyExe {
+            from: from.to_path_buf(),
+            to: to.clone(),
+        },
+        to,
+    )
+}
+
+/// Steps for `service install`. `gui`: also autostart the tray icon.
+pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
+    let cfg = config_args(env)?;
+    let gui_src = if gui {
+        Some(env.gui.clone().ok_or(
+            "dswitch-gui isn't built next to this binary (cargo build --release builds it); or use --no-gui",
+        )?)
+    } else {
+        None
+    };
+    let mut steps = vec![Step::Mkdir(env.bin_dir.clone())];
+    match env.os {
+        Os::Linux => {
+            let sc = tool(env, "systemctl")?;
+            let (s, exe) = copy(env, &env.exe, "dswitch");
+            steps.push(s);
+            let unit_dir = env.config_home.join("systemd").join("user");
+            steps.push(Step::Mkdir(unit_dir.clone()));
+            steps.push(Step::Write {
+                path: unit_dir.join(UNIT),
+                contents: systemd_unit(&exe, &cfg)?.into_bytes(),
+            });
+            if let Some(g) = &gui_src {
+                let (s, gexe) = copy(env, g, "dswitch-gui");
+                steps.push(s);
+                let dir = env.config_home.join("autostart");
+                steps.push(Step::Mkdir(dir.clone()));
+                steps.push(Step::Write {
+                    path: dir.join(DESKTOP),
+                    contents: desktop_entry(&gexe, &cfg)?.into_bytes(),
+                });
+            }
+            // Spec: daemon-reload + restart, so a new binary/unit is picked
+            // up even when the service was already running.
+            steps.push(run(&sc, &["--user", "daemon-reload"], false));
+            steps.push(run(&sc, &["--user", "enable", UNIT], false));
+            steps.push(run(&sc, &["--user", "restart", UNIT], false));
+        }
+        Os::Mac => {
+            let lc = tool(env, "launchctl")?;
+            let uid = env.uid.ok_or("unknown uid")?;
+            let domain = format!("gui/{uid}");
+            let agents = env.home.join("Library").join("LaunchAgents");
+            let logs = env.home.join("Library").join("Logs").join("dswitch");
+            // Stop what's running before replacing it.
+            steps.push(run(
+                &lc,
+                &["bootout", &format!("{domain}/{MAC_DAEMON}")],
+                true,
+            ));
+            if gui {
+                steps.push(run(&lc, &["bootout", &format!("{domain}/{MAC_GUI}")], true));
+            }
+            let (s, exe) = copy(env, &env.exe, "dswitch");
+            steps.push(s);
+            steps.push(Step::Mkdir(agents.clone()));
+            steps.push(Step::Mkdir(logs.clone()));
+            let mut args = vec![plain_path(env.os, &exe)?, "run".into()];
+            args.extend(cfg.iter().cloned());
+            let plist = agents.join(format!("{MAC_DAEMON}.plist"));
+            steps.push(Step::Write {
+                path: plist.clone(),
+                contents: launch_agent(MAC_DAEMON, &args, true, Some(&logs.join("daemon.log")))
+                    .into_bytes(),
+            });
+            let mut boot = vec![run(
+                &lc,
+                &["bootstrap", &domain, &plist.display().to_string()],
+                false,
+            )];
+            if let Some(g) = &gui_src {
+                let (s, gexe) = copy(env, g, "dswitch-gui");
+                steps.push(s);
+                let mut args = vec![plain_path(env.os, &gexe)?];
+                args.extend(cfg.iter().cloned());
+                args.push("--hidden".into());
+                let plist = agents.join(format!("{MAC_GUI}.plist"));
+                steps.push(Step::Write {
+                    path: plist.clone(),
+                    contents: launch_agent(MAC_GUI, &args, false, Some(&logs.join("gui.log")))
+                        .into_bytes(),
+                });
+                boot.push(run(
+                    &lc,
+                    &["bootstrap", &domain, &plist.display().to_string()],
+                    false,
+                ));
+            }
+            steps.extend(boot);
+        }
+        Os::Windows => {
+            let st = tool(env, "schtasks")?;
+            let sid = env.sid.as_deref().ok_or("unknown user SID")?;
+            let state = env.state_dir.as_ref().ok_or("no state dir")?;
+            let daemon = env.daemon.as_ref().ok_or(
+                "dswitchd.exe isn't built next to this binary (cargo build --release builds it)",
+            )?;
+            steps.push(run(&st, &["/End", "/TN", WIN_DAEMON], true));
+            if gui {
+                steps.push(run(&st, &["/End", "/TN", WIN_GUI], true));
+            }
+            let (s, _) = copy(env, &env.exe, "dswitch");
+            steps.push(s);
+            let (s, dexe) = copy(env, daemon, "dswitchd");
+            steps.push(s);
+            steps.push(Step::Mkdir(state.clone()));
+            let mut tasks = vec![(
+                WIN_DAEMON,
+                task_xml(
+                    sid,
+                    &plain_path(env.os, &dexe)?,
+                    &win_args(&cfg, &[]),
+                    true,
+                    "dswitch daemon",
+                ),
+            )];
+            if let Some(g) = &gui_src {
+                let (s, gexe) = copy(env, g, "dswitch-gui");
+                steps.push(s);
+                tasks.push((
+                    WIN_GUI,
+                    task_xml(
+                        sid,
+                        &plain_path(env.os, &gexe)?,
+                        &win_args(&cfg, &["--hidden"]),
+                        false,
+                        "dswitch tray icon",
+                    ),
+                ));
+            }
+            for (name, xml) in tasks {
+                let file = state.join(format!("{name}.xml"));
+                steps.push(Step::Write {
+                    path: file.clone(),
+                    contents: utf16le_bom(&xml),
+                });
+                steps.push(run(
+                    &st,
+                    &[
+                        "/Create",
+                        "/TN",
+                        name,
+                        "/XML",
+                        &file.display().to_string(),
+                        "/F",
+                    ],
+                    false,
+                ));
+                steps.push(Step::Remove(file));
+                steps.push(run(&st, &["/Run", "/TN", name], false));
+            }
+        }
+    }
+    Ok(steps)
+}
+
+/// Steps for `service uninstall`. `purge`: also delete config and state.
+pub fn plan_uninstall(env: &Env, purge: bool) -> Result<Vec<Step>, String> {
+    let mut steps = vec![];
+    let bins: &[&str] = match env.os {
+        Os::Windows => &["dswitch", "dswitchd", "dswitch-gui"],
+        _ => &["dswitch", "dswitch-gui"],
+    };
+    match env.os {
+        Os::Linux => {
+            let sc = tool(env, "systemctl")?;
+            steps.push(run(&sc, &["--user", "disable", "--now", UNIT], true));
+            steps.push(Step::Remove(
+                env.config_home.join("systemd").join("user").join(UNIT),
+            ));
+            steps.push(run(&sc, &["--user", "daemon-reload"], false));
+            steps.push(run(&sc, &["--user", "reset-failed", UNIT], true));
+            steps.push(Step::Remove(
+                env.config_home.join("autostart").join(DESKTOP),
+            ));
+        }
+        Os::Mac => {
+            let lc = tool(env, "launchctl")?;
+            let uid = env.uid.ok_or("unknown uid")?;
+            let agents = env.home.join("Library").join("LaunchAgents");
+            for l in [MAC_DAEMON, MAC_GUI] {
+                steps.push(run(&lc, &["bootout", &format!("gui/{uid}/{l}")], true));
+                steps.push(Step::Remove(agents.join(format!("{l}.plist"))));
+            }
+            if purge {
+                steps.push(Step::RemoveDir(
+                    env.home.join("Library").join("Logs").join("dswitch"),
+                ));
+            }
+        }
+        Os::Windows => {
+            let st = tool(env, "schtasks")?;
+            for t in [WIN_DAEMON, WIN_GUI] {
+                steps.push(run(&st, &["/End", "/TN", t], true));
+                steps.push(run(&st, &["/Delete", "/TN", t, "/F"], true));
+            }
+        }
+    }
+    for b in bins {
+        steps.push(Step::Remove(env.bin_dir.join(exe_name(env.os, b))));
+    }
+    if env.os == Os::Windows {
+        steps.push(Step::RemoveDir(env.bin_dir.clone()));
+    }
+    if purge {
+        if let Some(d) = &env.config_dir {
+            steps.push(Step::RemoveDir(d.clone()));
+        }
+        if let Some(d) = &env.state_dir
+            && Some(d) != env.config_dir.as_ref()
+        {
+            steps.push(Step::RemoveDir(d.clone()));
+        }
+    }
+    Ok(steps)
+}
+
+// ------------------------------------------------------------ execution ---
+
+impl Env {
+    pub fn discover(config: Option<PathBuf>) -> Result<Self, String> {
+        let os = if cfg!(target_os = "macos") {
+            Os::Mac
+        } else if cfg!(windows) {
+            Os::Windows
+        } else if cfg!(target_os = "linux") {
+            Os::Linux
+        } else {
+            return Err("service install isn't supported on this OS".into());
+        };
+        let base = directories::BaseDirs::new().ok_or("can't find the home directory")?;
+        let home = base.home_dir().to_path_buf();
+        let exe = std::env::current_exe()
+            .and_then(std::fs::canonicalize)
+            .map_err(|e| format!("locating this binary: {e}"))?;
+        let dir = exe
+            .parent()
+            .ok_or("binary has no parent dir")?
+            .to_path_buf();
+        let sibling = |b: &str| Some(dir.join(exe_name(os, b))).filter(|p| p.is_file());
+        let bin_dir = match os {
+            Os::Linux => base
+                .executable_dir()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| home.join(".local").join("bin")),
+            Os::Mac => base.data_dir().join("dswitch").join("bin"),
+            Os::Windows => base.data_local_dir().join("Programs").join("dswitch"),
+        };
+        let config = match config {
+            Some(c) => Some(std::path::absolute(&c).map_err(|e| format!("{}: {e}", c.display()))?),
+            None => None,
+        };
+        #[cfg(unix)]
+        let uid = {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(&home).ok().map(|m| m.uid())
+        };
+        #[cfg(not(unix))]
+        let uid = None;
+        #[cfg(windows)]
+        let sid = Some(dswitch_daemon::user_sid()?);
+        #[cfg(not(windows))]
+        let sid = None;
+        Ok(Env {
+            os,
+            config_home: base.config_dir().to_path_buf(),
+            bin_dir,
+            gui: sibling("dswitch-gui"),
+            daemon: sibling("dswitchd"),
+            config,
+            config_dir: dswitch_core::config::default_path()
+                .and_then(|p| p.parent().map(Path::to_path_buf)),
+            state_dir: dswitch_core::config::state_dir(),
+            uid,
+            sid,
+            system_root: std::env::var_os("SystemRoot").map(PathBuf::from),
+            exe,
+            home,
+        })
+    }
+}
+
+/// System tools must be absolute, present, and not replaceable by others
+/// (Unix: owned by root, not group/world-writable).
+fn check_tool(p: &Path) -> Result<(), String> {
+    if !p.is_absolute() {
+        return Err(format!("{}: not absolute", p.display()));
+    }
+    let m = std::fs::metadata(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if m.uid() != 0 || m.mode() & 0o022 != 0 {
+            return Err(format!(
+                "{}: refusing to run (not root-owned, or writable by group/others)",
+                p.display()
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = m;
+    Ok(())
+}
+
+/// The install dir must be ours and nobody else may be able to write into
+/// it. Unix: refuse if it's owned by someone else, or if it's group/other-
+/// writable *and reachable*: a group-writable dir (Ubuntu's umask 002 makes
+/// `~/.local/bin` 0775 with a private group) is still safe when an ancestor
+/// we own has no group/other search bit (e.g. `~/.local` at 0700), since
+/// nobody else can get to it.
+fn check_bin_dir(p: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(m) = std::fs::metadata(p) else {
+            return Ok(()); // created by us, 0755 via umask at worst
+        };
+        let Ok(me) = std::fs::metadata(std::env::var_os("HOME").unwrap_or_default()) else {
+            return Err("can't stat $HOME".into());
+        };
+        if m.uid() != me.uid() {
+            return Err(format!(
+                "{} is owned by uid {}, not us; refusing to install there",
+                p.display(),
+                m.uid()
+            ));
+        }
+        if m.mode() & 0o022 != 0 {
+            let fenced = p.ancestors().skip(1).any(|a| {
+                std::fs::metadata(a).is_ok_and(|am| am.uid() == me.uid() && am.mode() & 0o011 == 0)
+            });
+            if !fenced {
+                return Err(format!(
+                    "{} is writable by group/others and reachable by them; refusing to install a service binary there (chmod go-w it)",
+                    p.display()
+                ));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = p;
+    Ok(())
+}
+
+fn copy_exe(from: &Path, to: &Path) -> Result<(), String> {
+    let same = std::fs::canonicalize(to)
+        .ok()
+        .is_some_and(|t| std::fs::canonicalize(from).ok() == Some(t));
+    if same {
+        return Ok(()); // already running the installed copy
+    }
+    let tmp = to.with_extension("dswitch-new");
+    std::fs::copy(from, &tmp).map_err(|e| format!("copy to {}: {e}", tmp.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    }
+    // Windows can't replace a running .exe, but can rename it out of the way.
+    if cfg!(windows) && to.exists() {
+        let old = to.with_extension("old");
+        let _ = std::fs::remove_file(&old);
+        std::fs::rename(to, &old).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    std::fs::rename(&tmp, to).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", to.display())
+    })
+}
+
+fn remove_dir_guarded(p: &Path) -> Result<(), String> {
+    // Only our own dirs: `…/dswitch` or `…/dswitch/<sub>` (Windows
+    // `%APPDATA%\\dswitch\\config`, `%LOCALAPPDATA%\\dswitch\\data`).
+    let is = |q: Option<&Path>| q.and_then(Path::file_name).is_some_and(|n| n == "dswitch");
+    let named = is(Some(p)) || is(p.parent());
+    if !named {
+        return Err(format!(
+            "{}: not a dswitch directory; not removing",
+            p.display()
+        ));
+    }
+    match std::fs::symlink_metadata(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+        Ok(m) if !m.is_dir() => Err(format!("{}: not a directory; not removing", p.display())),
+        Ok(_) => std::fs::remove_dir_all(p).map_err(|e| format!("{}: {e}", p.display())),
+    }
+}
+
+fn execute(step: &Step) -> Result<(), String> {
+    match step {
+        Step::Mkdir(p) => std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display())),
+        Step::CopyExe { from, to } => copy_exe(from, to),
+        Step::Write { path, contents } => dswitch_core::config::write_atomic(path, contents)
+            .map_err(|e| format!("{}: {e}", path.display())),
+        Step::Remove(p) => match std::fs::remove_file(p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("{}: {e}", p.display()))
+            }
+            _ => Ok(()),
+        },
+        Step::RemoveDir(p) => remove_dir_guarded(p),
+        Step::Run { exe, args, .. } => {
+            check_tool(exe)?;
+            let out = std::process::Command::new(exe)
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .map_err(|e| format!("{}: {e}", exe.display()))?;
+            if out.status.success() {
+                Ok(())
+            } else {
+                let err = String::from_utf8_lossy(&out.stderr);
+                let msg = dswitch_core::usb::sanitize_for_terminal(err.trim(), 500);
+                Err(format!("{step}: {} {msg}", out.status))
+            }
+        }
+    }
+}
+
+fn perform(steps: &[Step], dry_run: bool, uninstall: bool) -> Res {
+    for s in steps {
+        if dry_run {
+            println!("  {s}");
+            // Show text files in full so the dry run is reviewable (Windows
+            // task XML is UTF-16, so it's summarised only).
+            if let Step::Write { contents, .. } = s
+                && let Ok(t) = std::str::from_utf8(contents)
+            {
+                for l in t.lines() {
+                    println!("      | {l}");
+                }
+            }
+            continue;
+        }
+        println!("  {s}");
+        match execute(s) {
+            Ok(()) => {}
+            Err(e) => {
+                let may_fail = matches!(s, Step::Run { may_fail: true, .. });
+                // Uninstall keeps going so one stuck file doesn't leave the
+                // service half-removed; install stops at the first error.
+                if may_fail || uninstall {
+                    println!("    (ignored: {e})");
+                } else {
+                    return Err(e.into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn install(config: Option<PathBuf>, dry_run: bool, no_gui: bool) -> Res {
+    let env = Env::discover(config)?;
+    check_bin_dir(&env.bin_dir)?;
+    if let Some(p) = env
+        .config
+        .clone()
+        .or_else(dswitch_core::config::default_path)
+        && let Err(e) = dswitch_core::config::Config::load(&p)
+    {
+        return Err(format!(
+            "the daemon would fail to start: {e}\n(fix it first: `dswitch config init` / `dswitch config check`)"
+        )
+        .into());
+    }
+    if let Ok(line) = dswitch_daemon::ipc::request("stats") {
+        let pid = serde_json::from_str::<serde_json::Value>(&line)
+            .ok()
+            .map(|v| v["pid"].to_string())
+            .unwrap_or_else(|| "?".into());
+        println!(
+            "note: a daemon is already running (pid {pid}). If it's a `dswitch run` in a terminal, stop it (Ctrl+C) so the service can take over; the service restart replaces a service-run one."
+        );
+    }
+    let steps = plan_install(&env, !no_gui)?;
+    println!(
+        "{} the per-user service:",
+        if dry_run {
+            "Would install"
+        } else {
+            "Installing"
+        }
+    );
+    perform(&steps, dry_run, false)?;
+    if dry_run {
+        println!("(dry run: nothing changed)");
+    } else {
+        println!(
+            "done. `dswitch stats` should answer within a few seconds; `dswitch doctor` checks everything."
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn uninstall(dry_run: bool, purge: bool) -> Res {
+    let env = Env::discover(None)?;
+    let steps = plan_uninstall(&env, purge)?;
+    println!(
+        "{} the per-user service{}:",
+        if dry_run { "Would remove" } else { "Removing" },
+        if purge { " + config and state" } else { "" }
+    );
+    perform(&steps, dry_run, true)?;
+    if dry_run {
+        println!("(dry run: nothing changed)");
+    } else if !purge {
+        println!(
+            "done. Config and state were kept ({}); `--purge` removes them too. A tray icon that's still running goes away at next login (or Quit it).",
+            env.config_dir
+                .as_ref()
+                .map_or("?".into(), |p| p.display().to_string())
+        );
+    }
+    Ok(())
+}
+
+/// Installed artifacts for `doctor`: (what, path, present?).
+pub(crate) fn artifacts() -> Vec<(&'static str, PathBuf, bool)> {
+    let Ok(env) = Env::discover(None) else {
+        return vec![];
+    };
+    let mut v = vec![(
+        "dswitch binary",
+        env.bin_dir.join(exe_name(env.os, "dswitch")),
+    )];
+    match env.os {
+        Os::Linux => {
+            v.push((
+                "systemd unit",
+                env.config_home.join("systemd").join("user").join(UNIT),
+            ));
+            v.push((
+                "tray autostart",
+                env.config_home.join("autostart").join(DESKTOP),
+            ));
+        }
+        Os::Mac => {
+            let a = env.home.join("Library").join("LaunchAgents");
+            v.push(("daemon LaunchAgent", a.join(format!("{MAC_DAEMON}.plist"))));
+            v.push(("tray LaunchAgent", a.join(format!("{MAC_GUI}.plist"))));
+        }
+        Os::Windows => {
+            v.push(("dswitchd.exe", env.bin_dir.join("dswitchd.exe")));
+        }
+    }
+    v.into_iter()
+        .map(|(w, p)| {
+            let e = p.exists();
+            (w, p, e)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(os: Os) -> Env {
+        let (home, bin) = match os {
+            Os::Linux => ("/home/u", "/home/u/.local/bin"),
+            Os::Mac => (
+                "/Users/u",
+                "/Users/u/Library/Application Support/dswitch/bin",
+            ),
+            Os::Windows => (
+                "C:\\Users\\u",
+                "C:\\Users\\u\\AppData\\Local\\Programs\\dswitch",
+            ),
+        };
+        Env {
+            os,
+            home: home.into(),
+            config_home: format!("{home}/.config").into(),
+            bin_dir: bin.into(),
+            exe: "/src/dswitch/target/release/dswitch".into(),
+            gui: Some("/src/dswitch/target/release/dswitch-gui".into()),
+            daemon: Some("/src/dswitch/target/release/dswitchd".into()),
+            config: None,
+            config_dir: Some(format!("{home}/.config/dswitch").into()),
+            state_dir: Some(format!("{home}/.local/state/dswitch").into()),
+            uid: Some(501),
+            sid: Some("S-1-5-21-1-2-3-1001".into()),
+            system_root: Some("C:\\Windows".into()),
+        }
+    }
+
+    fn runs(steps: &[Step]) -> Vec<String> {
+        steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Run { args, .. } => Some(args.join(" ")),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn written<'a>(steps: &'a [Step], name: &str) -> &'a str {
+        steps
+            .iter()
+            .find_map(|s| match s {
+                Step::Write { path, contents } if path.ends_with(name) => {
+                    std::str::from_utf8(contents).ok()
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{name} not written"))
+    }
+
+    #[test]
+    fn linux_install_reloads_then_restarts() {
+        let s = plan_install(&env(Os::Linux), true).unwrap();
+        assert_eq!(
+            runs(&s),
+            [
+                "--user daemon-reload",
+                "--user enable dswitch.service",
+                "--user restart dswitch.service"
+            ]
+        );
+        let unit = written(&s, UNIT);
+        assert!(
+            unit.contains("ExecStart=/home/u/.local/bin/dswitch run\n"),
+            "{unit}"
+        );
+        assert!(unit.contains("WantedBy=graphical-session.target"));
+        let de = written(&s, DESKTOP);
+        assert!(
+            de.contains("Exec=/home/u/.local/bin/dswitch-gui --hidden\n"),
+            "{de}"
+        );
+        // Unit file written after the binary it points at was copied.
+        let copy_i = s
+            .iter()
+            .position(|x| matches!(x, Step::CopyExe { .. }))
+            .unwrap();
+        let unit_i = s
+            .iter()
+            .position(|x| matches!(x, Step::Write { path, .. } if path.ends_with(UNIT)))
+            .unwrap();
+        assert!(copy_i < unit_i);
+    }
+
+    #[test]
+    fn no_gui_skips_the_tray() {
+        let s = plan_install(&env(Os::Linux), false).unwrap();
+        assert!(
+            !s.iter()
+                .any(|x| matches!(x, Step::Write { path, .. } if path.ends_with(DESKTOP)))
+        );
+        let mut e = env(Os::Linux);
+        e.gui = None;
+        assert!(plan_install(&e, true).unwrap_err().contains("--no-gui"));
+        assert!(plan_install(&e, false).is_ok());
+    }
+
+    #[test]
+    fn config_path_is_passed_through_and_quoted() {
+        let mut e = env(Os::Linux);
+        e.config = Some("/home/u/my cfg/dswitch.toml".into());
+        let s = plan_install(&e, true).unwrap();
+        assert!(written(&s, UNIT).contains("run --config \"/home/u/my cfg/dswitch.toml\"\n"));
+        assert!(written(&s, DESKTOP).contains("--config \"/home/u/my cfg/dswitch.toml\" --hidden"));
+    }
+
+    #[test]
+    fn hostile_paths_are_refused_not_escaped() {
+        for bad in [
+            "/home/u/%h/x",
+            "/home/u/$HOME/x",
+            "/home/u/a\"b",
+            "/home/u/a\nb",
+            "rel/path",
+        ] {
+            let mut e = env(Os::Linux);
+            e.config = Some(bad.into());
+            assert!(plan_install(&e, false).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn mac_plists_and_bootstrap() {
+        let s = plan_install(&env(Os::Mac), true).unwrap();
+        let r = runs(&s);
+        assert_eq!(r[0], "bootout gui/501/dswitch.daemon");
+        assert!(r.iter().any(|x| x.starts_with("bootstrap gui/501 ") && x.ends_with("dswitch.daemon.plist")));
+        assert!(r.iter().any(|x| x.ends_with("dswitch.gui.plist")));
+        let p = written(&s, "dswitch.daemon.plist");
+        assert!(
+            p.contains("<string>/Users/u/Library/Application Support/dswitch/bin/dswitch</string>")
+        );
+        assert!(p.contains("<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>"));
+        let g = written(&s, "dswitch.gui.plist");
+        assert!(g.contains("<string>--hidden</string>") && !g.contains("KeepAlive"));
+    }
+
+    #[test]
+    fn xml_values_are_escaped() {
+        let p = launch_agent("a&b", &["<x>".into()], false, None);
+        assert!(p.contains("<string>a&amp;b</string>") && p.contains("<string>&lt;x&gt;</string>"));
+    }
+
+    #[test]
+    fn windows_tasks() {
+        let s = plan_install(&env(Os::Windows), true).unwrap();
+        let r = runs(&s);
+        assert!(
+            r.iter()
+                .any(|x| x.starts_with("/Create /TN dswitch-daemon /XML "))
+        );
+        assert!(r.iter().any(|x| x == "/Run /TN dswitch-gui"));
+        let xml = s
+            .iter()
+            .find_map(|x| match x {
+                Step::Write { path, contents } if path.ends_with("dswitch-daemon.xml") => {
+                    Some(contents.clone())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(&xml[..2], &[0xff, 0xfe], "UTF-16LE BOM");
+        let text = String::from_utf16(
+            &xml[2..]
+                .chunks(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(text.contains("<UserId>S-1-5-21-1-2-3-1001</UserId>"));
+        assert!(text.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(text.contains("<LogonType>InteractiveToken</LogonType>"));
+        assert!(text.contains("dswitchd"));
+        // The temp XML is removed after /Create.
+        assert!(
+            s.iter()
+                .any(|x| matches!(x, Step::Remove(p) if p.ends_with("dswitch-daemon.xml")))
+        );
+        let mut e = env(Os::Windows);
+        e.daemon = None;
+        assert!(plan_install(&e, false).unwrap_err().contains("dswitchd"));
+    }
+
+    #[test]
+    fn uninstall_removes_everything_install_adds() {
+        for os in [Os::Linux, Os::Mac, Os::Windows] {
+            let e = env(os);
+            let ins = plan_install(&e, true).unwrap();
+            let un = plan_uninstall(&e, false).unwrap();
+            let removed: Vec<&PathBuf> = un
+                .iter()
+                .filter_map(|s| match s {
+                    Step::Remove(p) | Step::RemoveDir(p) => Some(p),
+                    _ => None,
+                })
+                .collect();
+            for s in &ins {
+                let p = match s {
+                    Step::CopyExe { to, .. } => to,
+                    Step::Write { path, .. } => path,
+                    _ => continue,
+                };
+                let gone = removed.iter().any(|r| p == *r || p.starts_with(r))
+                    // Windows task XML: removed right after /Create.
+                    || ins.iter().any(|x| matches!(x, Step::Remove(r) if r == p));
+                assert!(gone, "{os:?}: {} is never removed", p.display());
+            }
+            // Config is only touched with --purge.
+            let cfg = e.config_dir.clone().unwrap();
+            assert!(!removed.iter().any(|r| **r == cfg));
+            let purge = plan_uninstall(&e, true).unwrap();
+            assert!(purge.contains(&Step::RemoveDir(cfg)));
+        }
+    }
+
+    #[test]
+    fn purge_guard_refuses_foreign_dirs() {
+        assert!(remove_dir_guarded(Path::new("/home/u")).is_err());
+        assert!(remove_dir_guarded(Path::new("/home/dswitchuser")).is_err());
+        assert!(remove_dir_guarded(Path::new("/nonexistent-dswitch-test/dswitch")).is_ok());
+    }
+}

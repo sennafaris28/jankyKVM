@@ -1,0 +1,44 @@
+[package]
+name = "dswitch-daemon"
+description = "dswitch run: event loop, debounce, safety gates, IPC"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+dswitch-core = { path = "../core" }
+dswitch-usb = { path = "../usb" }
+dswitch-display = { path = "../display" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5.19", default-features = false, features = ["blocking-api", "async-io"] }
+
+[target.'cfg(windows)'.dependencies]
+# Same version nusb already pulls in on Windows: no new crate.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Power",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Diagnostics_ToolHelp",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# All three are already in the tree on macOS (via nusb / directories): no new crate.
+libc = "0.2.191"
+core-foundation-sys = "0.8.7"
+io-kit-sys = "0.5.0"
+
+[lints]
+workspace = true

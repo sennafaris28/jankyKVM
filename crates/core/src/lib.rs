@@ -1,0 +1,12 @@
+//! Domain types and pure logic for dswitch.
+//!
+//! No USB or display OS calls happen here; OS-specific crates (`dswitch-usb`,
+//! `dswitch-display`) convert native data into these types. The only I/O is
+//! reading/writing the config file.
+
+pub mod config;
+pub mod display;
+pub mod edid;
+pub mod placement;
+pub mod profile;
+pub mod usb;

@@ -1,0 +1,71 @@
+# cargo-deny 0.22 config. Run: `cargo deny check`.
+
+[graph]
+# The three OSes we ship for, so per-OS deps (windows-sys, objc2, …) are checked too.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+# Include optional features (dhat-heap) so profiling deps are vetted as well.
+all-features = true
+
+[advisories]
+# Fail on vulnerabilities; unmaintained/unsound/yanked use cargo-deny defaults.
+ignore = []
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "0BSD",
+    "Unlicense",
+    "Zlib",
+    "Unicode-3.0",
+    # GUI (Slint) tree, all permissive:
+    "BSD-3-Clause", # tiny-skia (software renderer)
+    "ISC",          # libloading
+    "BSL-1.0",      # clipboard-win, error-code (Windows clipboard)
+]
+confidence-threshold = 0.8
+exceptions = [
+    # Via directories → dirs-sys (directories is required by the spec).
+    # MPL-2.0 is file-level copyleft; we use it unmodified. See README "Supply chain".
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+    # Slint is tri-licensed (GPL-3.0-only OR Royalty-free-2.0 OR Software-3.0).
+    # We take the Royalty-free 2.0 option ONLY (desktop app, AboutSlint shown in
+    # About; see README "Licenses"). Listing just that LicenseRef here means a
+    # GPL-only Slint crate would fail this check.
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "slint" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "slint-build" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "slint-macros" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-backend-selector" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-backend-winit" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-common" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-compiler" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-core" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-core-macros" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-renderer-femtovg" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-renderer-software" },
+]
+
+[licenses.private]
+# Our own crates are publish = false.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Path deps between our own (unpublished) crates have no version; that's fine.
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

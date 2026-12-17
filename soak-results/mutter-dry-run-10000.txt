@@ -1,0 +1,12 @@
+dswitch soak: backend=mutter-dry-run cycles=10000 decisions=20000 wall=116.0s
+counters: Counters { usb_events: 20000, trigger_events: 20000, collapsed: 0, applies_ok: 10001, applies_noop: 9999, applies_failed: 0, applies_refused: 0, dropped_rate_limited: 0, waited_for_unlock: 0, waited_for_resume: 0 }
+event→apply latency ms (p50,p95,max): Some((6, 10, 13))
+first sample: rss=5204KiB fds=8 threads=6; last: rss=5772KiB fds=8 threads=6
+ms/cycle: first fifth 11.057, last fifth 11.726
+loop log lines: 62691
+PASS RSS slope (KiB / 1000 cycles): 3.108 (limit 16)
+PASS FD slope (/ 1000 cycles): 0.000 (limit 0.5)
+PASS thread slope (/ 1000 cycles): 0.000 (limit 0.5)
+PASS zombie children (max): 0.000 (limit 0)
+RESULT: PASS
+CSV: soak-results/mutter-dry-run-10000.csv
