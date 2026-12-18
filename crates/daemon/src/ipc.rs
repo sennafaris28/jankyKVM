@@ -5,6 +5,10 @@
 //! over IPC can carry a profile, a path or a command line. One request line,
 //! one JSON reply line.
 //!
+//! The settings app (`jankykvm-gui`) has its own, separate endpoint with
+//! exactly one command, `show`, so launching it a second time raises the
+//! running window instead of starting a duplicate (see [`gui_instance`]).
+//!
 //! Transports:
 //! - Unix ([`unix`]): socket in a 0700 directory under `$XDG_RUNTIME_DIR`.
 //! - Windows ([`windows`]): named pipe with a user-only DACL, plus checks
@@ -17,11 +21,15 @@ use std::time::Duration;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub use unix::{request, runtime_dir, serve, single_instance, socket_path};
+use unix::{request_at, serve_lines, try_lock};
+#[cfg(unix)]
+pub use unix::{runtime_dir, socket_path};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{request, runtime_dir, serve, single_instance};
+pub use windows::runtime_dir;
+#[cfg(windows)]
+use windows::{request_at, serve_lines, try_lock};
 
 const MAX_REQUEST: u64 = 64;
 const MAX_REPLY: u64 = 256 * 1024;
@@ -29,6 +37,183 @@ const IO_TIMEOUT: Duration = Duration::from_secs(2);
 /// `reload` waits for the event loop, which may be mid-apply (up to ~25 s
 /// with a waking monitor and a rollback).
 const RELOAD_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// Which per-user channel: the daemon's (`stats`/`reload`) or the settings
+/// app's (`show`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Endpoint {
+    Daemon,
+    Gui,
+}
+
+impl Endpoint {
+    #[cfg_attr(windows, allow(dead_code))]
+    fn socket_name(self) -> &'static str {
+        match self {
+            Self::Daemon => "ipc.sock",
+            Self::Gui => "gui.sock",
+        }
+    }
+    #[cfg_attr(unix, allow(dead_code))]
+    fn pipe_infix(self) -> &'static str {
+        match self {
+            Self::Daemon => "",
+            Self::Gui => "-gui",
+        }
+    }
+    fn lock_name(self) -> &'static str {
+        match self {
+            Self::Daemon => "daemon.lock",
+            Self::Gui => "gui.lock",
+        }
+    }
+    fn thread_name(self) -> &'static str {
+        match self {
+            Self::Daemon => "ipc",
+            Self::Gui => "gui-ipc",
+        }
+    }
+    fn not_running(self) -> &'static str {
+        match self {
+            Self::Daemon => "the daemon isn't running",
+            Self::Gui => "jankykvm-gui isn't running",
+        }
+    }
+    fn peer(self) -> &'static str {
+        match self {
+            Self::Daemon => "the daemon",
+            Self::Gui => "jankykvm-gui",
+        }
+    }
+}
+
+/// Take the daemon's single-instance lock. Keep the returned file alive for
+/// the daemon's lifetime.
+pub fn single_instance(dir: &std::path::Path) -> Result<std::fs::File, String> {
+    try_lock(dir, Endpoint::Daemon.lock_name())?.ok_or_else(|| {
+        format!(
+            "another `jankykvm run` is already running (lock held on {})",
+            dir.join(Endpoint::Daemon.lock_name()).display()
+        )
+    })
+}
+
+/// Serve the daemon's channel (`stats`/`reload` only) on a background thread.
+pub fn serve(
+    dir: &std::path::Path,
+    stats: std::sync::Arc<Mutex<String>>,
+    to_loop: impl Fn(Request) -> bool + Send + 'static,
+) -> Result<std::path::PathBuf, String> {
+    serve_lines(dir, Endpoint::Daemon, move |line| {
+        answer(line, &stats, &to_loop)
+    })
+}
+
+/// Client side: send one command to the daemon, return the reply line.
+pub fn request(cmd: &str) -> Result<String, String> {
+    let timeout = if cmd == "reload" {
+        RELOAD_TIMEOUT + IO_TIMEOUT
+    } else {
+        IO_TIMEOUT
+    };
+    request_at(Endpoint::Daemon, cmd, timeout)
+}
+
+/// Single instance for the settings app.
+pub mod gui_instance {
+    use super::{Endpoint, IO_TIMEOUT, err_json, request_at, serve_lines, try_lock};
+    use std::time::{Duration, Instant};
+
+    /// How long a second launch keeps trying to reach a first instance that
+    /// holds the lock but hasn't opened its channel yet (still starting up).
+    const PING_FOR: Duration = Duration::from_secs(3);
+
+    pub enum Start {
+        /// We're the only one. Keep the lock alive, then call [`Self::serve`]
+        /// once the UI can handle a `show`.
+        First(Primary),
+        /// Another instance is running (and was asked to show itself unless
+        /// `--hidden`). Exit.
+        AlreadyRunning,
+    }
+
+    pub struct Primary {
+        _lock: Option<std::fs::File>,
+        dir: Option<std::path::PathBuf>,
+    }
+
+    impl Primary {
+        /// Answer `show` by calling `on_show` (from the IPC thread).
+        pub fn serve(&self, on_show: impl Fn() + Send + 'static) -> Result<(), String> {
+            let Some(dir) = &self.dir else { return Ok(()) };
+            serve_lines(dir, Endpoint::Gui, move |line| answer(line, &on_show)).map(|_| ())
+        }
+    }
+
+    /// The reply to one request line on the GUI channel.
+    pub(super) fn answer(line: &str, on_show: &impl Fn()) -> String {
+        if line.trim() == "show" {
+            on_show();
+            serde_json::json!({ "ok": true }).to_string()
+        } else {
+            err_json("unknown command; only `show` exists")
+        }
+    }
+
+    /// Take the GUI lock or hand over to the running instance. `show`: ask it
+    /// to open its window (a normal launch); `false` for `--hidden`. If the
+    /// per-user runtime dir is unusable, run without single-instance rather
+    /// than not at all (the caller gets the reason to log).
+    pub fn start(show: bool) -> (Start, Option<String>) {
+        let dir = match super::runtime_dir() {
+            Ok(d) => d,
+            Err(e) => {
+                return (
+                    Start::First(Primary {
+                        _lock: None,
+                        dir: None,
+                    }),
+                    Some(format!("single-instance check skipped: {e}")),
+                );
+            }
+        };
+        match try_lock(&dir, Endpoint::Gui.lock_name()) {
+            Ok(Some(f)) => (
+                Start::First(Primary {
+                    _lock: Some(f),
+                    dir: Some(dir),
+                }),
+                None,
+            ),
+            Ok(None) if !show => (Start::AlreadyRunning, None),
+            Ok(None) => {
+                let deadline = Instant::now() + PING_FOR;
+                let mut last = String::new();
+                while Instant::now() < deadline {
+                    match request_at(Endpoint::Gui, "show", IO_TIMEOUT) {
+                        Ok(r) if r.contains("\"ok\":true") => return (Start::AlreadyRunning, None),
+                        Ok(r) => last = r,
+                        Err(e) => last = e,
+                    }
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                (
+                    Start::AlreadyRunning,
+                    Some(format!(
+                        "another jankykvm-gui holds the lock but didn't answer `show`: {last}"
+                    )),
+                )
+            }
+            Err(e) => (
+                Start::First(Primary {
+                    _lock: None,
+                    dir: None,
+                }),
+                Some(format!("single-instance check skipped: {e}")),
+            ),
+        }
+    }
+}
 
 /// What the server asks the event loop to do.
 pub enum Request {
@@ -71,4 +256,36 @@ fn with_live_process(snapshot: &str) -> String {
 
 pub fn err_json(msg: &str) -> String {
     serde_json::json!({ "ok": false, "error": msg }).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn gui_channel_only_knows_show() {
+        let shown = AtomicU32::new(0);
+        let on_show = || {
+            shown.fetch_add(1, Ordering::Relaxed);
+        };
+        assert!(gui_instance::answer("show\n", &on_show).contains("\"ok\":true"));
+        for bad in ["stats", "reload", "show now", "", "quit"] {
+            assert!(gui_instance::answer(bad, &on_show).contains("unknown command"));
+        }
+        assert_eq!(shown.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn endpoints_are_distinct() {
+        let (d, g) = (Endpoint::Daemon, Endpoint::Gui);
+        assert_ne!(d.socket_name(), g.socket_name());
+        assert_ne!(d.lock_name(), g.lock_name());
+        assert_ne!(d.pipe_infix(), g.pipe_infix());
+        // The daemon's names must not change: installed clients rely on them.
+        assert_eq!(
+            (d.socket_name(), d.lock_name(), d.pipe_infix()),
+            ("ipc.sock", "daemon.lock", "")
+        );
+    }
 }

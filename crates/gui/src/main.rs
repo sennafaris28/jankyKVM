@@ -10,6 +10,10 @@
 //! threads and post results back with `invoke_from_event_loop`. Models are
 //! updated row by row (`model::diff`), never rebuilt per event.
 //!
+//! Single instance: a second launch (app menu, `jankykvm gui`) asks the
+//! running one to show its window over the per-user GUI channel and exits;
+//! a second `--hidden` launch just exits. See `jankykvm_daemon::ipc::gui_instance`.
+//!
 //! `--hidden` (used by the login autostart) starts in the tray without
 //! opening the window. With no tray host it exits instead, since a hidden
 //! window would be unreachable. On Windows it's a GUI-subsystem binary, so no
@@ -409,6 +413,21 @@ impl App {
         let _ = self.window.show();
     }
 
+    /// `show` from another launch: un-hide, un-minimize and ask for focus.
+    /// Compositors may refuse the focus request (Wayland focus-stealing
+    /// prevention); the window is still shown.
+    fn raise(&self) {
+        use slint::winit_030::{WinitWindowAccessor, winit};
+        self.show();
+        let _ = self
+            .window
+            .window()
+            .with_winit_window(|w: &winit::window::Window| {
+                w.set_minimized(false);
+                w.focus_window();
+            });
+    }
+
     fn quit(&mut self) {
         // A pending test must not outlive the GUI: revert it first.
         self.quitting = true;
@@ -487,7 +506,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .or_else(jankykvm_core::config::default_path)
         .ok_or("can't find the config directory")?;
 
+    use jankykvm_daemon::ipc::gui_instance::{self, Start};
+    let (start, note) = gui_instance::start(!hidden);
+    if let Some(n) = note {
+        eprintln!("jankykvm-gui: {n}");
+    }
+    let primary = match start {
+        Start::First(p) => p,
+        Start::AlreadyRunning => return Ok(()),
+    };
+
     let window = AppWindow::new()?;
+    // Wayland app_id = launcher basename (`jankykvm.desktop`), so the shell
+    // shows our icon and groups the window under the launcher. Must be set
+    // before the first window is shown.
+    let _ = slint::set_xdg_app_id("jankykvm");
     let ui = window.global::<Ui>();
     let dev_model = Rc::new(VecModel::<DeviceRow>::default());
     let mon_model = Rc::new(VecModel::<MonitorRow>::default());
@@ -684,6 +717,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         with_app(App::quit);
     });
 
+    if let Err(e) = primary.serve(|| post(|a| a.raise())) {
+        eprintln!("jankykvm-gui: single-instance channel unavailable: {e}");
+    }
+
     status::spawn(visible, |s| {
         post(move |a| {
             let ui = a.ui();
@@ -708,6 +745,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     slint::run_event_loop_until_quit()?;
     drop(tray);
+    drop(primary);
     APP.with(|a| a.borrow_mut().take());
     Ok(())
 }

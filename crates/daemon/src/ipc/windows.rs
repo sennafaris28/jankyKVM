@@ -13,16 +13,16 @@
 //! - All I/O is overlapped with timeouts, so a stuck peer can't hang either side.
 //!
 //! The single-instance lock is `daemon.lock` in `%LOCALAPPDATA%\jankykvm\data`
-//! (std `File::try_lock` = `LockFileEx`).
+//! (std `File::try_lock` = `LockFileEx`). The settings app uses the same
+//! scheme with `gui.lock` and `\\.\pipe\jankykvm-gui-<your SID>`.
 #![allow(unsafe_code)]
 
-use super::{IO_TIMEOUT, MAX_REPLY, MAX_REQUEST, RELOAD_TIMEOUT, Request, answer};
+use super::{Endpoint, IO_TIMEOUT, MAX_REPLY, MAX_REQUEST};
 use crate::win::{Handle, last_error, my_sid, process_user_sid, wide};
 use std::fs::File;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GetLastError,
@@ -45,8 +45,12 @@ use windows_sys::Win32::System::Threading::{
     CreateEventW, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
 };
 
-fn pipe_name() -> Result<String, String> {
-    Ok(format!(r"\\.\pipe\jankykvm-{}", my_sid()?))
+fn pipe_name(ep: Endpoint) -> Result<String, String> {
+    Ok(format!(
+        r"\\.\pipe\jankykvm{}-{}",
+        ep.pipe_infix(),
+        my_sid()?
+    ))
 }
 
 /// `%LOCALAPPDATA%\jankykvm\data`, created if missing. Per-user profile dirs
@@ -57,8 +61,10 @@ pub fn runtime_dir() -> Result<PathBuf, String> {
     Ok(d)
 }
 
-pub fn single_instance(dir: &Path) -> Result<File, String> {
-    let path = dir.join("daemon.lock");
+/// Try to take an exclusive lock on `dir\<name>`. `Ok(None)`: another
+/// process holds it. Keep the returned file alive.
+pub fn try_lock(dir: &Path, name: &str) -> Result<Option<File>, String> {
+    let path = dir.join(name);
     let f = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -66,11 +72,8 @@ pub fn single_instance(dir: &Path) -> Result<File, String> {
         .open(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     match f.try_lock() {
-        Ok(()) => Ok(f),
-        Err(std::fs::TryLockError::WouldBlock) => Err(format!(
-            "another `jankykvm run` is already running (lock held on {})",
-            path.display()
-        )),
+        Ok(()) => Ok(Some(f)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(e)) => Err(format!("locking {}: {e}", path.display())),
     }
 }
@@ -200,13 +203,13 @@ fn write_all(h: HANDLE, data: &[u8], timeout: Duration) -> Result<(), String> {
 
 /// Create the (only) pipe instance now, so squatting/duplicates fail at
 /// startup, then answer clients one at a time on a background thread.
-pub fn serve(
+pub fn serve_lines(
     _dir: &Path,
-    stats: Arc<Mutex<String>>,
-    to_loop: impl Fn(Request) -> bool + Send + 'static,
+    ep: Endpoint,
+    handler: impl Fn(&str) -> String + Send + 'static,
 ) -> Result<PathBuf, String> {
     let sid = my_sid()?;
-    let name = pipe_name()?;
+    let name = pipe_name(ep)?;
     let sddl = wide(&format!("D:P(A;;GA;;;{sid})"));
     let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
     // SAFETY: `sddl` is NUL-terminated; `sd` receives a LocalAlloc'd
@@ -243,17 +246,17 @@ pub fn serve(
     };
     let created = Handle::new(h).map_err(|_| {
         last_error(&format!(
-            "creating {name} (already taken by another process? another daemon, or a squatter)"
+            "creating {name} (already taken by another process? another instance, or a squatter)"
         ))
     });
     // SAFETY: `sd` came from ConvertStringSecurityDescriptorToSecurityDescriptorW.
     unsafe { LocalFree(sd as HLOCAL) };
     let pipe = created?;
     std::thread::Builder::new()
-        .name("ipc".into())
+        .name(ep.thread_name().into())
         .spawn(move || {
             loop {
-                if let Err(e) = serve_one(&pipe, &stats, &to_loop) {
+                if let Err(e) = serve_one(&pipe, &handler) {
                     eprintln!("jankykvm: ipc: {e}");
                 }
                 // SAFETY: our pipe handle; ends the client's session so the
@@ -265,18 +268,14 @@ pub fn serve(
     Ok(PathBuf::from(name))
 }
 
-fn serve_one(
-    pipe: &Handle,
-    stats: &Mutex<String>,
-    to_loop: &impl Fn(Request) -> bool,
-) -> Result<(), String> {
+fn serve_one(pipe: &Handle, handler: &impl Fn(&str) -> String) -> Result<(), String> {
     let ev = event()?;
     let mut o = ov(&ev);
     // SAFETY: `o` outlives the operation (`finish` with no timeout waits for it).
     let started = unsafe { ConnectNamedPipe(pipe.0, &mut o) };
     finish(pipe.0, &mut o, started, None).map_err(io_err)?;
     let line = read_line(pipe.0, MAX_REQUEST, IO_TIMEOUT)?;
-    let mut reply = answer(&line, stats, to_loop);
+    let mut reply = handler(&line);
     reply.push('\n');
     write_all(pipe.0, reply.as_bytes(), IO_TIMEOUT)?;
     // SAFETY: our pipe handle; waits until the client has read the reply.
@@ -284,9 +283,9 @@ fn serve_one(
     Ok(())
 }
 
-/// Client side: send one command, return the reply line.
-pub fn request(cmd: &str) -> Result<String, String> {
-    let name = pipe_name()?;
+/// Client side: send one command to `ep`, return the reply line.
+pub fn request_at(ep: Endpoint, cmd: &str, timeout: Duration) -> Result<String, String> {
+    let name = pipe_name(ep)?;
     let deadline = Instant::now() + IO_TIMEOUT;
     let f = loop {
         match std::fs::OpenOptions::new()
@@ -305,7 +304,8 @@ pub fn request(cmd: &str) -> Result<String, String> {
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(format!(
-                    "the daemon isn't running (nothing listening on {name})"
+                    "{} (nothing listening on {name})",
+                    ep.not_running()
                 ));
             }
             Err(e) => return Err(format!("{name}: {e}")),
@@ -314,14 +314,12 @@ pub fn request(cmd: &str) -> Result<String, String> {
     let h = f.as_raw_handle() as HANDLE;
     verify_server(h)?;
     write_all(h, format!("{cmd}\n").as_bytes(), IO_TIMEOUT)?;
-    let timeout = if cmd == "reload" {
-        RELOAD_TIMEOUT + IO_TIMEOUT
-    } else {
-        IO_TIMEOUT
-    };
     let out = read_line(h, MAX_REPLY, timeout).map_err(|e| format!("reading reply: {e}"))?;
     if out.is_empty() {
-        return Err("the daemon closed the connection without answering".into());
+        return Err(format!(
+            "{} closed the connection without answering",
+            ep.peer()
+        ));
     }
     Ok(out.trim_end().to_owned())
 }

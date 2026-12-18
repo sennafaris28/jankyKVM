@@ -248,6 +248,7 @@ Default latency is about debounce + settle = 2.3 s plus the apply. To get under 
 `$XDG_RUNTIME_DIR/jankykvm/` must be ours and 0700; it is created that way, and the daemon refuses otherwise. It holds:
 - **`daemon.lock`**: an exclusive `flock` (std `File::try_lock`, stable since Rust 1.89). A second `jankykvm run` exits with "already running".
 - **`ipc.sock`** (0600): one request line in, one JSON line out. Exactly two commands, no payload: `stats` (read-only, served from a snapshot, so it answers even mid-apply) and `reload` (re-read the config from disk; an invalid file keeps the old config and returns the error). Anything else gets `unknown command`. Requests are capped at 64 bytes, with 2 s timeouts.
+- **`gui.lock` + `gui.sock`** (0600): the same pair for the settings app, a separate channel from the daemon's. Its only command is `show` (anything else gets `unknown command`), so the daemon socket keeps its two commands. See "GUI → Single instance".
 - Peer credentials aren't checked, because `peer_cred` is unstable in std. Access control is the directory permissions. There is no `/tmp` fallback.
 
 Logs go to stderr (journald under systemd, step 10). They contain VID:PID and port only, never serials; a test asserts this.
@@ -360,6 +361,8 @@ Both fetch the RustSec advisory database from GitHub. That is the only network a
 ## GUI (`jankykvm-gui`)
 
 A separate process from the daemon. It edits the config file, saves it atomically (`Config::save`: temp file + fsync + rename, 0600), then sends `reload` over the daemon's socket. Closing the window **hides it to the tray**; the tray's "Quit settings" exits only the GUI. The daemon never depends on the GUI, so a GUI crash can't stop switching.
+
+**Single instance.** Only one settings app runs per user. A second launch (app-menu launcher, `jankykvm gui`, or running the binary again) takes the `gui.lock` check, finds it held, sends `show` to the running one over `gui.sock` (Windows: `\\.\pipe\jankykvm-gui-<SID>`, with the same DACL and server-SID checks as the daemon pipe), and exits. The running one un-hides, un-minimises and asks for focus. Wayland compositors may refuse the focus request (focus-stealing prevention), but the window is still shown. A second `--hidden` launch (autostart) just exits quietly. If the runtime dir is unusable, the GUI logs why and runs without the check instead of not starting. A second launch with a *different* `--config` also just raises the running window. On Wayland the app_id is `jankykvm`, matching the launcher `jankykvm.desktop`, so GNOME shows the jankyKVM icon and groups the window under it.
 
 **Screens**
 - **Trigger device.** A live USB list fed by the same `NusbWatcher` as the daemon. Each row shows name, manufacturer, VID:PID, masked serial, and a dot **plus** the words "connected" / "not connected". Tick one or more devices; any ticked device counts (OR). Ticked devices that are unplugged stay as greyed rows. Hubs, Bluetooth and webcams are hidden behind **Show all devices**, unless ticked. **Identify: unplug + replug…** highlights the next device that reconnects and tells you which one it is.
@@ -629,7 +632,7 @@ Why a Rust subcommand instead of the shell "install script" the spec describes: 
 
 | | Daemon | Tray icon at login | Binaries copied to |
 |---|---|---|---|
-| Linux | systemd **user** unit `~/.config/systemd/user/jankykvm.service`: `WantedBy`/`PartOf=graphical-session.target`, `Restart=on-failure` (3 tries / 2 min). Install runs `daemon-reload` → `enable` → `restart` (restart, so a new binary is picked up). Logs: `journalctl --user -u jankykvm`. | XDG autostart `~/.config/autostart/jankykvm-gui.desktop` → `jankykvm-gui --hidden` (it shows in GNOME's startup apps, where you can toggle it) | `~/.local/bin` (`$XDG_BIN_HOME`) |
+| Linux | systemd **user** unit `~/.config/systemd/user/jankykvm.service`: `WantedBy`/`PartOf=graphical-session.target`, `Restart=on-failure` (3 tries / 2 min). Install runs `daemon-reload` → `enable` → `restart` (restart, so a new binary is picked up). Logs: `journalctl --user -u jankykvm`. | XDG autostart `~/.config/autostart/jankykvm-gui.desktop` → `jankykvm-gui --hidden` (it shows in GNOME's startup apps, where you can toggle it). Also an **app-menu launcher** `~/.local/share/applications/jankykvm.desktop` (opens the settings window, or raises the running one) and the icon `~/.local/share/icons/hicolor/scalable/apps/jankykvm.svg`, used by both entries (`$XDG_DATA_HOME`). | `~/.local/bin` (`$XDG_BIN_HOME`) |
 | macOS | LaunchAgent `~/Library/LaunchAgents/jankykvm.daemon.plist` (`launchctl bootout` + `bootstrap gui/<uid>`), `KeepAlive` only after a failed exit, Aqua sessions only. Logs: `~/Library/Logs/jankykvm/daemon.log`. | LaunchAgent `jankykvm.gui.plist` | `~/Library/Application Support/jankykvm/bin` |
 | Windows | Task Scheduler task `jankykvm-daemon`: at logon of *you* (by SID), interactive token, least privilege, no time limit (`PT0S`; the default 72 h would kill it), not stopped on battery, 3 restarts on failure. Runs `jankykvmd.exe`: GUI subsystem, so **no console window**; logs to `%LOCALAPPDATA%\jankykvm\data\daemon.log` (rotated at 1 MiB). Never SYSTEM: display changes need your session. | Task `jankykvm-gui` → `jankykvm-gui.exe --hidden` (also GUI subsystem now) | `%LOCALAPPDATA%\Programs\jankykvm` |
 
@@ -641,13 +644,16 @@ How install protects itself:
 - Install refuses to proceed if the config doesn't load (the service would just crash-loop). It warns if a daemon is already running, e.g. a `jankykvm run` in a terminal, which you should stop first.
 - Uninstall carries on past individual failures, so one locked file doesn't leave a half-removed service. `--purge` only deletes directories named `jankykvm` (or directly inside one).
 
+No app-menu entry on macOS or Windows yet: macOS would need a signed `.app` bundle, and Windows a Start-menu shortcut (`.lnk`, written through COM). Launch the GUI with `jankykvm gui` there, or from the tray.
+
 GUI `--hidden`: starts in the tray without opening the window. With no tray host (GNOME without the AppIndicator extension) it exits instead, since an invisible window would be unreachable.
 
 Verified here (Linux, 17/12/2026):
 - `service install --dry-run` and `service uninstall --dry-run --purge` on this machine;
-- the generated unit passes `systemd-analyze --user verify`, and the `.desktop` passes `desktop-file-validate`;
+- the generated unit passes `systemd-analyze --user verify`, and the autostart and launcher `.desktop` files pass `desktop-file-validate` (launcher + icon added 18/12/2026; the installed SVG is byte-identical to the GUI's);
 - `doctor` against the live system;
-- 9 planner tests (all three OSes, including "uninstall removes everything install adds" and hostile paths).
+- 9 planner tests (all three OSes, including "uninstall removes everything install adds" and hostile paths);
+- GUI single instance, live on GNOME 50.1 Wayland (18/12/2026): a second launch exits in ~8 ms and leaves one process; a second `--hidden` launch exits; `gui.sock` is 0600 and refuses anything but `show`. *Not checked by eye:* whether GNOME actually raises/focuses the window and shows the icon in the dock (needs the launcher installed).
 
 **Not run for real by me:** the install itself (it starts a daemon that switches displays on dongle events; your call), and anything on macOS/Windows.
 
@@ -693,6 +699,7 @@ If the daemon caused it, stop it first: Ctrl+C in its terminal, or `pkill -x jan
 - Device strings (USB product, manufacturer, serial, and monitor EDID names) are written by the device's firmware, so a malicious device controls them. Before they're printed to a terminal, control characters (including ESC) and bidi overrides are replaced with `U+FFFD`. JSON output relies on serde_json escaping.
 - `unsafe_code = "deny"` is set workspace-wide. The only exceptions are the Windows and macOS FFI modules, where every `unsafe` block carries a `// SAFETY:` comment (clippy `undocumented_unsafe_blocks` enforces it). See "Windows → unsafe" and "macOS → unsafe on macOS".
 - EDID bytes come from the monitor (attacker-controlled). `core::edid` never indexes past the buffer and rejects non-printable descriptor text (falling back to the numeric form). The registry path built from `monitorDevicePath` only accepts `DISPLAY` paths with `[A-Za-z0-9&_-]` parts.
+- GUI single-instance channel: same directory/pipe protections as the daemon's, one payload-free command (`show`), so another local process of yours can at most pop the settings window open.
 - Daemon IPC: a per-user 0700 directory in `$XDG_RUNTIME_DIR` (macOS: `$TMPDIR`, same ownership/mode checks) with a 0600 socket, two payload-free commands, and capped requests (see "IPC, single instance"). Windows: a named pipe with a user-only protected DACL, first-instance squatting check, `SECURITY_IDENTIFICATION` clients and a server-SID check (see "Windows → Daemon on Windows").
 - State files (`apply.log`, `placements.toml`) are created 0600 in `~/.local/state/jankykvm`. They contain display keys and layouts, no USB serials.
 

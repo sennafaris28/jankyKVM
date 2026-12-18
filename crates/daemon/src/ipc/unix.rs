@@ -2,19 +2,21 @@
 //! 0700, must be ours) holds
 //! - `daemon.lock`: an exclusive `flock` (std `File::try_lock`); a second
 //!   `jankykvm run` exits instead of fighting the first;
-//! - `ipc.sock`: a Unix socket (0600).
+//! - `ipc.sock`: a Unix socket (0600);
+//! - `gui.lock` + `gui.sock`: the same pair for the settings app, so a second
+//!   `jankykvm-gui` asks the first to show its window instead of starting.
 //!
 //! Peer credentials aren't checked (`UnixStream::peer_cred` is unstable in
 //! std); access control is the 0700 directory owned by us, inside the 0700
 //! runtime dir.
 
-use super::{IO_TIMEOUT, MAX_REPLY, MAX_REQUEST, RELOAD_TIMEOUT, Request, answer};
+use super::{Endpoint, IO_TIMEOUT, MAX_REPLY, MAX_REQUEST};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// Our uid, without libc: the owner of `/proc/self` (Linux) or `$HOME`.
 fn my_uid() -> Result<u32, String> {
@@ -92,13 +94,14 @@ pub fn runtime_dir() -> Result<PathBuf, String> {
 }
 
 pub fn socket_path() -> Result<PathBuf, String> {
-    Ok(runtime_dir()?.join("ipc.sock"))
+    Ok(runtime_dir()?.join(Endpoint::Daemon.socket_name()))
 }
 
-/// Take the single-instance lock. Keep the returned file alive for the
-/// daemon's lifetime; the kernel releases the lock when the process exits.
-pub fn single_instance(dir: &Path) -> Result<File, String> {
-    let path = dir.join("daemon.lock");
+/// Try to take an exclusive lock on `dir/<name>` (0600). `Ok(None)`: another
+/// process holds it. Keep the returned file alive; the kernel releases the
+/// lock when the process exits.
+pub fn try_lock(dir: &Path, name: &str) -> Result<Option<File>, String> {
+    let path = dir.join(name);
     let f = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -107,25 +110,21 @@ pub fn single_instance(dir: &Path) -> Result<File, String> {
         .open(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     match f.try_lock() {
-        Ok(()) => Ok(f),
-        Err(std::fs::TryLockError::WouldBlock) => Err(format!(
-            "another `jankykvm run` is already running (lock held on {})",
-            path.display()
-        )),
+        Ok(()) => Ok(Some(f)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(e)) => Err(format!("locking {}: {e}", path.display())),
     }
 }
 
-/// Bind the socket (we hold the instance lock, so a leftover socket file is
-/// stale) and answer requests on a background thread.
-/// `stats` is answered from the shared snapshot without touching the loop, so
-/// it works even while an apply is in progress.
-pub fn serve(
+/// Bind `ep`'s socket (the caller holds the matching instance lock, so a
+/// leftover socket file is stale) and answer one line per connection on a
+/// background thread with `handler`.
+pub fn serve_lines(
     dir: &Path,
-    stats: Arc<Mutex<String>>,
-    to_loop: impl Fn(Request) -> bool + Send + 'static,
+    ep: Endpoint,
+    handler: impl Fn(&str) -> String + Send + 'static,
 ) -> Result<PathBuf, String> {
-    let path = dir.join("ipc.sock");
+    let path = dir.join(ep.socket_name());
     match std::fs::remove_file(&path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -135,42 +134,39 @@ pub fn serve(
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| format!("chmod {}: {e}", path.display()))?;
     std::thread::Builder::new()
-        .name("ipc".into())
+        .name(ep.thread_name().into())
         .spawn(move || {
             for conn in listener.incoming() {
                 let Ok(s) = conn else { continue };
-                let _ = handle(s, &stats, &to_loop);
+                let _ = handle(s, &handler);
             }
         })
         .map_err(|e| format!("spawning IPC thread: {e}"))?;
     Ok(path)
 }
 
-fn handle(
-    s: UnixStream,
-    stats: &Mutex<String>,
-    to_loop: &impl Fn(Request) -> bool,
-) -> std::io::Result<()> {
+fn handle(s: UnixStream, handler: &impl Fn(&str) -> String) -> std::io::Result<()> {
     s.set_read_timeout(Some(IO_TIMEOUT))?;
     s.set_write_timeout(Some(IO_TIMEOUT))?;
     let mut line = String::new();
     BufReader::new((&s).take(MAX_REQUEST)).read_line(&mut line)?;
-    let reply = answer(&line, stats, to_loop);
+    let reply = handler(&line);
     let mut w = &s;
     w.write_all(reply.as_bytes())?;
     w.write_all(b"\n")
 }
 
-/// Client side: send one command, return the reply line.
-pub fn request(cmd: &str) -> Result<String, String> {
-    let path = socket_path()?;
+/// Client side: send one command to `ep`, return the reply line.
+pub fn request_at(ep: Endpoint, cmd: &str, timeout: Duration) -> Result<String, String> {
+    let path = runtime_dir()?.join(ep.socket_name());
     let s = UnixStream::connect(&path).map_err(|e| {
         if matches!(
             e.kind(),
             std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
         ) {
             format!(
-                "the daemon isn't running (nothing listening on {})",
+                "{} (nothing listening on {})",
+                ep.not_running(),
                 path.display()
             )
         } else {
@@ -179,12 +175,8 @@ pub fn request(cmd: &str) -> Result<String, String> {
     })?;
     s.set_write_timeout(Some(IO_TIMEOUT))
         .map_err(|e| e.to_string())?;
-    s.set_read_timeout(Some(if cmd == "reload" {
-        RELOAD_TIMEOUT + IO_TIMEOUT
-    } else {
-        IO_TIMEOUT
-    }))
-    .map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
     (&s).write_all(format!("{cmd}\n").as_bytes())
         .map_err(|e| e.to_string())?;
     let mut out = String::new();
@@ -192,7 +184,10 @@ pub fn request(cmd: &str) -> Result<String, String> {
         .read_line(&mut out)
         .map_err(|e| format!("reading reply: {e}"))?;
     if out.is_empty() {
-        return Err("the daemon closed the connection without answering".into());
+        return Err(format!(
+            "{} closed the connection without answering",
+            ep.peer()
+        ));
     }
     Ok(out.trim_end().to_owned())
 }
@@ -200,6 +195,7 @@ pub fn request(cmd: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn rejects_shared_dir_and_unknown_commands() {
@@ -218,21 +214,21 @@ mod tests {
         std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
         check_private_dir(&base, uid).unwrap();
 
-        let lock = single_instance(&base).unwrap();
-        assert!(
-            single_instance(&base)
-                .unwrap_err()
-                .contains("already running")
-        );
+        let lock = try_lock(&base, "daemon.lock").unwrap().unwrap();
+        assert!(try_lock(&base, "daemon.lock").unwrap().is_none());
+        // A different lock name is independent (daemon vs GUI).
+        assert!(try_lock(&base, "gui.lock").unwrap().is_some());
         drop(lock);
-        let _lock = single_instance(&base).unwrap();
+        let _lock = try_lock(&base, "daemon.lock").unwrap().unwrap();
 
         let stats = Arc::new(Mutex::new("{\"ok\":true}".to_owned()));
         let reloads = Arc::new(Mutex::new(0));
         let r2 = reloads.clone();
-        let sock = serve(&base, stats, move |Request::Reload(tx)| {
-            *r2.lock().unwrap() += 1;
-            tx.send("{\"ok\":true,\"reloaded\":true}".into()).is_ok()
+        let sock = serve_lines(&base, Endpoint::Daemon, move |line| {
+            super::super::answer(line, &stats, &|super::super::Request::Reload(tx)| {
+                *r2.lock().unwrap() += 1;
+                tx.send("{\"ok\":true,\"reloaded\":true}".into()).is_ok()
+            })
         })
         .unwrap();
         assert_eq!(std::fs::metadata(&sock).unwrap().mode() & 0o777, 0o600);

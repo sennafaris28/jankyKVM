@@ -42,6 +42,9 @@ pub struct Env {
     pub home: PathBuf,
     /// Per-user config dir root (Linux `~/.config`, honours XDG_CONFIG_HOME).
     pub config_home: PathBuf,
+    /// Per-user data dir root (Linux `~/.local/share`, honours XDG_DATA_HOME):
+    /// app-menu launcher and icon.
+    pub data_home: PathBuf,
     /// Where binaries are installed.
     pub bin_dir: PathBuf,
     /// The running `jankykvm` binary.
@@ -120,6 +123,13 @@ impl fmt::Display for Step {
 
 pub const UNIT: &str = "jankykvm.service";
 pub const DESKTOP: &str = "jankykvm-gui.desktop";
+/// App-menu launcher. Its basename must equal the GUI's Wayland app_id
+/// (`slint::set_xdg_app_id("jankykvm")`) so the shell matches the window to it.
+pub const LAUNCHER: &str = "jankykvm.desktop";
+pub const ICON_FILE: &str = "jankykvm.svg";
+/// The same SVG the window and tray use, embedded so a release tarball needs
+/// no extra files.
+pub const ICON_SVG: &[u8] = include_bytes!("../../gui/ui/icon.svg");
 pub const MAC_DAEMON: &str = "jankykvm.daemon";
 pub const MAC_GUI: &str = "jankykvm.gui";
 pub const WIN_DAEMON: &str = "jankykvm-daemon";
@@ -215,22 +225,50 @@ WantedBy=graphical-session.target
     ))
 }
 
-pub fn desktop_entry(gui: &Path, config: &[String]) -> Result<String, String> {
+fn gui_cmd(gui: &Path, config: &[String]) -> Result<String, String> {
     let mut cmd = quoted(&plain_path(Os::Linux, gui)?);
     for a in config {
         cmd += " ";
         cmd += &quoted(a);
     }
-    cmd += " --hidden";
+    Ok(cmd)
+}
+
+/// XDG autostart entry: the tray icon at login, window hidden.
+pub fn desktop_entry(gui: &Path, config: &[String], icon: &Path) -> Result<String, String> {
+    let cmd = gui_cmd(gui, config)? + " --hidden";
+    let icon = plain_path(Os::Linux, icon)?;
     Ok(format!(
         "[Desktop Entry]
 Type=Application
 Name=jankyKVM tray
 Comment=jankyKVM settings and tray icon (installed by jankykvm service install)
 Exec={cmd}
-Icon=video-display
+Icon={icon}
 Terminal=false
 X-GNOME-Autostart-enabled=true
+"
+    ))
+}
+
+/// App-menu launcher: opens the settings window (or raises the running one;
+/// the GUI is single-instance). `Icon=` is the absolute path of the
+/// installed SVG, so no icon-theme cache is involved.
+pub fn launcher_entry(gui: &Path, config: &[String], icon: &Path) -> Result<String, String> {
+    let cmd = gui_cmd(gui, config)?;
+    let icon = plain_path(Os::Linux, icon)?;
+    Ok(format!(
+        "[Desktop Entry]
+Type=Application
+Name=jankyKVM
+GenericName=Display switcher
+Comment=Switch display layouts when a USB device is plugged in or out
+Exec={cmd}
+Icon={icon}
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=kvm;display;monitor;usb;switch;
+StartupNotify=true
 "
     ))
 }
@@ -358,6 +396,14 @@ fn tool(env: &Env, name: &str) -> Result<PathBuf, String> {
     })
 }
 
+fn linux_icon_dir(env: &Env) -> PathBuf {
+    env.data_home
+        .join("icons")
+        .join("hicolor")
+        .join("scalable")
+        .join("apps")
+}
+
 fn run(exe: &Path, args: &[&str], may_fail: bool) -> Step {
     Step::Run {
         exe: exe.to_path_buf(),
@@ -402,11 +448,24 @@ pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
             if let Some(g) = &gui_src {
                 let (s, gexe) = copy(env, g, "jankykvm-gui");
                 steps.push(s);
+                let icon_dir = linux_icon_dir(env);
+                let icon = icon_dir.join(ICON_FILE);
+                steps.push(Step::Mkdir(icon_dir));
+                steps.push(Step::Write {
+                    path: icon.clone(),
+                    contents: ICON_SVG.to_vec(),
+                });
+                let apps = env.data_home.join("applications");
+                steps.push(Step::Mkdir(apps.clone()));
+                steps.push(Step::Write {
+                    path: apps.join(LAUNCHER),
+                    contents: launcher_entry(&gexe, &cfg, &icon)?.into_bytes(),
+                });
                 let dir = env.config_home.join("autostart");
                 steps.push(Step::Mkdir(dir.clone()));
                 steps.push(Step::Write {
                     path: dir.join(DESKTOP),
-                    contents: desktop_entry(&gexe, &cfg)?.into_bytes(),
+                    contents: desktop_entry(&gexe, &cfg, &icon)?.into_bytes(),
                 });
             }
             // Spec: daemon-reload + restart, so a new binary/unit is picked
@@ -552,6 +611,10 @@ pub fn plan_uninstall(env: &Env, purge: bool) -> Result<Vec<Step>, String> {
             steps.push(Step::Remove(
                 env.config_home.join("autostart").join(DESKTOP),
             ));
+            steps.push(Step::Remove(
+                env.data_home.join("applications").join(LAUNCHER),
+            ));
+            steps.push(Step::Remove(linux_icon_dir(env).join(ICON_FILE)));
         }
         Os::Mac => {
             let lc = tool(env, "launchctl")?;
@@ -643,6 +706,7 @@ impl Env {
         Ok(Env {
             os,
             config_home: base.config_dir().to_path_buf(),
+            data_home: base.data_dir().to_path_buf(),
             bin_dir,
             gui: sibling("jankykvm-gui"),
             daemon: sibling("jankykvmd"),
@@ -915,6 +979,10 @@ pub(crate) fn artifacts() -> Vec<(&'static str, PathBuf, bool)> {
                 "tray autostart",
                 env.config_home.join("autostart").join(DESKTOP),
             ));
+            v.push((
+                "app-menu launcher",
+                env.data_home.join("applications").join(LAUNCHER),
+            ));
         }
         Os::Mac => {
             let a = env.home.join("Library").join("LaunchAgents");
@@ -953,6 +1021,7 @@ mod tests {
             os,
             home: home.into(),
             config_home: format!("{home}/.config").into(),
+            data_home: format!("{home}/.local/share").into(),
             bin_dir: bin.into(),
             exe: "/src/jankykvm/target/release/jankykvm".into(),
             gui: Some("/src/jankykvm/target/release/jankykvm-gui".into()),
@@ -1010,6 +1079,20 @@ mod tests {
             de.contains("Exec=/home/u/.local/bin/jankykvm-gui --hidden\n"),
             "{de}"
         );
+        let icon = "/home/u/.local/share/icons/hicolor/scalable/apps/jankykvm.svg";
+        assert!(de.contains(&format!("Icon={icon}\n")), "{de}");
+        // App-menu launcher: same binary, NOT hidden, same icon.
+        let la = written(&s, LAUNCHER);
+        assert!(
+            la.contains("Exec=/home/u/.local/bin/jankykvm-gui\n"),
+            "{la}"
+        );
+        assert!(la.contains(&format!("Icon={icon}\n")), "{la}");
+        assert!(la.contains("Name=jankyKVM\n") && !la.contains("NoDisplay"));
+        assert_eq!(written(&s, ICON_FILE).as_bytes(), ICON_SVG);
+        assert!(s.iter().any(
+            |x| matches!(x, Step::Write { path, .. } if path == Path::new("/home/u/.local/share/applications/jankykvm.desktop"))
+        ));
         // Unit file written after the binary it points at was copied.
         let copy_i = s
             .iter()
@@ -1027,7 +1110,7 @@ mod tests {
         let s = plan_install(&env(Os::Linux), false).unwrap();
         assert!(
             !s.iter()
-                .any(|x| matches!(x, Step::Write { path, .. } if path.ends_with(DESKTOP)))
+                .any(|x| matches!(x, Step::Write { path, .. } if path.ends_with(DESKTOP) || path.ends_with(LAUNCHER) || path.ends_with(ICON_FILE)))
         );
         let mut e = env(Os::Linux);
         e.gui = None;
