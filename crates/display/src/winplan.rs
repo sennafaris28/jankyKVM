@@ -162,6 +162,40 @@ pub fn topology_unchanged(outs: &[Out], plan: &[Assign]) -> bool {
     now == planned
 }
 
+/// Phase 1 sends kept paths with their *current* source positions, and
+/// Windows rejects a supplied config with no source at (0, 0)
+/// (`ERROR_INVALID_PARAMETER`, error 87): the source at the origin is the
+/// primary. That happens whenever the display being turned off *is* the
+/// current primary (seen live 18/12/2026: primary DP-0 at 0,0 off, DP-8 kept
+/// at 2560,60). Returns the offset to add to every kept source position: the
+/// planned primary's source lands on the origin if it's kept; otherwise the
+/// top-left kept source does, unless one is already there. The relative
+/// arrangement is unchanged; phase 2 still places everything properly.
+pub fn phase1_offset(outs: &[Out], plan: &[Assign], target: &Target) -> (i32, i32) {
+    let kept: Vec<(&Assign, (i32, i32))> = plan
+        .iter()
+        .filter(|a| a.keep_mode && outs[a.out].source == Some(a.source))
+        .filter_map(|a| outs[a.out].pos.map(|p| (a, p)))
+        .collect();
+    let is_primary = |a: &Assign| {
+        target
+            .displays
+            .iter()
+            .any(|t| t.primary && t.key == outs[a.out].key)
+    };
+    let neg = |(x, y): (i32, i32)| (-x, -y);
+    if let Some((_, p)) = kept.iter().find(|(a, _)| is_primary(a)) {
+        return neg(*p);
+    }
+    if kept.is_empty() || kept.iter().any(|(_, p)| *p == (0, 0)) {
+        return (0, 0);
+    }
+    kept.iter()
+        .map(|(_, p)| *p)
+        .min_by_key(|&(x, y)| (x, y))
+        .map_or((0, 0), neg)
+}
+
 type Rect = (i32, i32, i32, i32); // x, y, w, h
 
 fn overlap(a: Rect, b: Rect) -> bool {
@@ -376,6 +410,64 @@ mod tests {
             displays: d,
             notes: vec![],
         }
+    }
+
+    #[test]
+    fn turning_off_the_primary_moves_the_kept_primary_to_origin() {
+        // Live Windows case (18/12/2026): DP-0 primary at 0,0 goes off,
+        // DP-8 at 2560,60 stays on and becomes primary. Without the shift,
+        // SetDisplayConfig failed with error 87 (no source at the origin).
+        let outs = [
+            out("dp0", 0, Some(1), (0, 0)),
+            out("dp8", 8, Some(0), (2560, 60)),
+        ];
+        let t = tgt(vec![
+            td("dp0", false, false, None),
+            td("dp8", true, true, None),
+        ]);
+        let p = topology(&outs, &t).unwrap();
+        assert_eq!(p.len(), 1);
+        assert!(p[0].keep_mode);
+        assert_eq!(phase1_offset(&outs, &p, &t), (-2560, -60));
+    }
+
+    #[test]
+    fn phase1_offset_cases() {
+        // Kept display already at the origin and the primary isn't kept:
+        // nothing to move (phase 2 does the primary).
+        let outs = [
+            out("a", 0, Some(0), (0, 0)),
+            out("b", 1, Some(1), (1920, 0)),
+            out("c", 2, None, (0, 0)),
+        ];
+        let t = tgt(vec![
+            td("a", true, false, None),
+            td("b", false, false, None),
+            td("c", true, true, None),
+        ]);
+        let p = topology(&outs, &t).unwrap();
+        assert_eq!(phase1_offset(&outs, &p, &t), (0, 0));
+        // Origin display goes off, primary is a new (unkept) path: the
+        // top-left kept source goes to the origin.
+        let t = tgt(vec![
+            td("a", false, false, None),
+            td("b", true, false, None),
+            td("c", true, true, None),
+        ]);
+        let p = topology(&outs, &t).unwrap();
+        assert_eq!(phase1_offset(&outs, &p, &t), (-1920, 0));
+        // Primary kept and already at the origin: no shift.
+        let t = tgt(vec![td("a", true, true, None), td("b", false, false, None)]);
+        let p = topology(&outs, &t).unwrap();
+        assert_eq!(phase1_offset(&outs, &p, &t), (0, 0));
+        // Kept primary at a negative position (left of the old origin).
+        let outs = [
+            out("a", 0, Some(0), (0, 0)),
+            out("b", 1, Some(1), (-1920, 0)),
+        ];
+        let t = tgt(vec![td("a", false, false, None), td("b", true, true, None)]);
+        let p = topology(&outs, &t).unwrap();
+        assert_eq!(phase1_offset(&outs, &p, &t), (1920, 0));
     }
 
     #[test]

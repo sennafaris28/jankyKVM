@@ -345,8 +345,10 @@ fn read_state() -> Result<State, DisplayError> {
 }
 
 /// Phase-1 config: one active path per assignment. Kept paths keep their
-/// modes; the rest get INVALID indexes so Windows chooses (SDC_ALLOW_CHANGES).
-fn build_topology(st: &State, plan: &[Assign]) -> Result<Raw, DisplayError> {
+/// modes, with source positions moved by `offset` so some source sits at
+/// (0, 0) (see [`winplan::phase1_offset`]); the rest get INVALID indexes so
+/// Windows chooses (SDC_ALLOW_CHANGES).
+fn build_topology(st: &State, plan: &[Assign], offset: (i32, i32)) -> Result<Raw, DisplayError> {
     let mut out = Raw {
         paths: vec![],
         modes: vec![],
@@ -404,6 +406,21 @@ fn build_topology(st: &State, plan: &[Assign]) -> Result<Raw, DisplayError> {
         }
         out.paths.push(np);
     }
+    if offset != (0, 0) {
+        for (_, i) in &source_modes {
+            let m = &mut out.modes[*i as usize];
+            if source_mode(m).is_none() {
+                continue;
+            }
+            // SAFETY: `source_mode` returned Some, so the union holds sourceMode.
+            let mut sm = unsafe { m.Anonymous.sourceMode };
+            sm.position = POINTL {
+                x: sm.position.x + offset.0,
+                y: sm.position.y + offset.1,
+            };
+            m.Anonymous.sourceMode = sm;
+        }
+    }
     Ok(out)
 }
 
@@ -431,7 +448,7 @@ fn build_layout(active: &Raw, places: &[Place]) -> Raw {
     out
 }
 
-fn describe_topology(st: &State, plan: &[Assign]) -> String {
+fn describe_topology(st: &State, plan: &[Assign], offset: (i32, i32)) -> String {
     let parts: Vec<String> = plan
         .iter()
         .map(|a| {
@@ -456,12 +473,20 @@ fn describe_topology(st: &State, plan: &[Assign]) -> String {
         .map(|(_, o)| o.connector.as_str())
         .collect();
     format!(
-        "SetDisplayConfig(active paths [{}]{}, SDC_APPLY|SDC_USE_SUPPLIED_DISPLAY_CONFIG|SDC_ALLOW_CHANGES)",
+        "SetDisplayConfig(active paths [{}]{}{}, SDC_APPLY|SDC_USE_SUPPLIED_DISPLAY_CONFIG|SDC_ALLOW_CHANGES)",
         parts.join(", "),
         if off.is_empty() {
             String::new()
         } else {
             format!("; off: {}", off.join(", "))
+        },
+        if offset == (0, 0) {
+            String::new()
+        } else {
+            format!(
+                "; kept displays shifted by ({},{}) so one sits at (0,0)",
+                offset.0, offset.1
+            )
         }
     )
 }
@@ -564,6 +589,7 @@ impl DisplayBackend for Ccd {
         }
         let plan = winplan::topology(&st.outs, target).map_err(DisplayError)?;
         let topo_needed = !winplan::topology_unchanged(&st.outs, &plan);
+        let offset = winplan::phase1_offset(&st.outs, &plan, target);
         // Phase 2 can only be planned up front when the topology stays.
         let layout_now = if topo_needed {
             None
@@ -572,7 +598,7 @@ impl DisplayBackend for Ccd {
         };
         let mut calls = vec![];
         if topo_needed {
-            calls.push(describe_topology(&st, &plan));
+            calls.push(describe_topology(&st, &plan, offset));
             calls.push("then: move the primary's source to (0,0), keeping the arrangement (or the remembered one)".into());
         } else if let Some(pl) = &layout_now {
             calls.push(describe_layout(&st, pl));
@@ -582,7 +608,7 @@ impl DisplayBackend for Ccd {
             return Ok(report);
         }
         let first = if topo_needed {
-            build_topology(&st, &plan)?
+            build_topology(&st, &plan, offset)?
         } else {
             build_layout(
                 &query(QDC_ONLY_ACTIVE_PATHS)?,
@@ -640,7 +666,7 @@ impl DisplayBackend for Ccd {
                     .map_err(|e| self.rollback(&snap, e.0))?;
                 report.call = Some(format!(
                     "{}\n{}",
-                    describe_topology(&st, &plan),
+                    describe_topology(&st, &plan, offset),
                     describe_layout(&now, &pl)
                 ));
             }
