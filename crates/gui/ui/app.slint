@@ -373,6 +373,6 @@ export component Tray inherits SystemTrayIcon {
     Menu {
         MenuItem { title: "Open settings"; activated => { root.open-settings(); } }
         MenuItem { title: "About jankyKVM"; activated => { root.about(); } }
-        MenuItem { title: "Quit settings (daemon keeps running)"; activated => { root.quit(); } }
+        MenuItem { title: "Quit jankyKVM (stops switching)"; activated => { root.quit(); } }
     }
 }

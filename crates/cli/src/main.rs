@@ -47,6 +47,8 @@ enum Cmd {
     },
     /// Tell the running daemon to re-read the config file
     Reload,
+    /// Stop the running daemon cleanly (it finishes any switch in progress first)
+    Stop,
     /// Check USB, display backend, config, daemon and autostart (read-only)
     Doctor,
     /// Open the settings window (`jankykvm-gui`, next to this binary)
@@ -178,6 +180,7 @@ fn main() -> ExitCode {
         Cmd::Run => daemon_cmd::run(cfg_path),
         Cmd::Stats { json } => daemon_cmd::stats(json),
         Cmd::Reload => daemon_cmd::reload(),
+        Cmd::Stop => daemon_cmd::stop(),
         Cmd::Doctor => doctor::run(cfg_path),
         Cmd::Gui => open_gui(cfg_path),
         Cmd::Service(ServiceCmd::Install { dry_run, no_gui }) => {

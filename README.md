@@ -46,8 +46,10 @@ cargo build --release
 ./target/release/jankykvm run
 ./target/release/jankykvm stats          # from another terminal
 ./target/release/jankykvm reload         # after editing the config
+./target/release/jankykvm stop           # stop the daemon cleanly (finishes a switch in progress first)
 
-# settings window + tray icon (separate process; the daemon keeps running without it)
+# settings window + tray icon (separate process; closing the window keeps everything running,
+# tray → "Quit jankyKVM" also stops the daemon)
 ./target/release/jankykvm-gui
 ./target/release/jankykvm-gui --config /some/other/config.toml
 ./target/release/jankykvm gui            # same, launched from the CLI
@@ -247,8 +249,8 @@ Default latency is about debounce + settle = 2.3 s plus the apply. To get under 
 ### IPC, single instance
 `$XDG_RUNTIME_DIR/jankykvm/` must be ours and 0700; it is created that way, and the daemon refuses otherwise. It holds:
 - **`daemon.lock`**: an exclusive `flock` (std `File::try_lock`, stable since Rust 1.89). A second `jankykvm run` exits with "already running".
-- **`ipc.sock`** (0600): one request line in, one JSON line out. Exactly two commands, no payload: `stats` (read-only, served from a snapshot, so it answers even mid-apply) and `reload` (re-read the config from disk; an invalid file keeps the old config and returns the error). Anything else gets `unknown command`. Requests are capped at 64 bytes, with 2 s timeouts.
-- **`gui.lock` + `gui.sock`** (0600): the same pair for the settings app, a separate channel from the daemon's. Its only command is `show` (anything else gets `unknown command`), so the daemon socket keeps its two commands. See "GUI → Single instance".
+- **`ipc.sock`** (0600): one request line in, one JSON line out. Exactly three commands, no payload: `stats` (read-only, served from a snapshot, so it answers even mid-apply), `reload` (re-read the config from disk; an invalid file keeps the old config and returns the error) and `quit` (added 18/12/2026 for the tray's Quit and `jankykvm stop`). `quit` is acknowledged as soon as it's queued; the loop handles it after anything already in progress, so it never interrupts a switch, then the daemon exits with status 0, which systemd (`Restart=on-failure`), launchd (`KeepAlive` on failure only) and the Windows task (restart on failure) all leave stopped until the next login. Anything else gets `unknown command`. Requests are capped at 64 bytes, with 2 s timeouts.
+- **`gui.lock` + `gui.sock`** (0600): the same pair for the settings app, a separate channel from the daemon's. Its only command is `show` (anything else gets `unknown command`), so the daemon socket keeps its own three. See "GUI → Single instance".
 - Peer credentials aren't checked, because `peer_cred` is unstable in std. Access control is the directory permissions. There is no `/tmp` fallback.
 
 Logs go to stderr (journald under systemd, step 10). They contain VID:PID and port only, never serials; a test asserts this.
@@ -360,7 +362,7 @@ Both fetch the RustSec advisory database from GitHub. That is the only network a
 
 ## GUI (`jankykvm-gui`)
 
-A separate process from the daemon. It edits the config file, saves it atomically (`Config::save`: temp file + fsync + rename, 0600), then sends `reload` over the daemon's socket. Closing the window **hides it to the tray**; the tray's "Quit settings" exits only the GUI. The daemon never depends on the GUI, so a GUI crash can't stop switching.
+A separate process from the daemon. It edits the config file, saves it atomically (`Config::save`: temp file + fsync + rename, 0600), then sends `reload` over the daemon's socket. Closing the window **hides it to the tray**. The tray's **"Quit jankyKVM (stops switching)"** sends `quit` to the daemon and then exits the GUI, so nothing switches until the next login (autostart) or `jankykvm run`. That was the owner's call (18/12/2026); before, Quit left the daemon running. The daemon still never depends on the GUI: a GUI *crash* doesn't stop switching. With no tray host, closing the window quits only the GUI.
 
 **Single instance.** Only one settings app runs per user. A second launch (app-menu launcher, `jankykvm gui`, or running the binary again) takes the `gui.lock` check, finds it held, sends `show` to the running one over `gui.sock` (Windows: `\\.\pipe\jankykvm-gui-<SID>`, with the same DACL and server-SID checks as the daemon pipe), and exits. The running one un-hides, un-minimises and asks for focus. Wayland compositors may refuse the focus request (focus-stealing prevention), but the window is still shown. A second `--hidden` launch (autostart) just exits quietly. If the runtime dir is unusable, the GUI logs why and runs without the check instead of not starting. A second launch with a *different* `--config` also just raises the running window. On Wayland the app_id is `jankykvm`, matching the launcher `jankykvm.desktop`, so GNOME shows the jankyKVM icon and groups the window under it.
 
@@ -700,7 +702,7 @@ If the daemon caused it, stop it first: Ctrl+C in its terminal, or `pkill -x jan
 - `unsafe_code = "deny"` is set workspace-wide. The only exceptions are the Windows and macOS FFI modules, where every `unsafe` block carries a `// SAFETY:` comment (clippy `undocumented_unsafe_blocks` enforces it). See "Windows → unsafe" and "macOS → unsafe on macOS".
 - EDID bytes come from the monitor (attacker-controlled). `core::edid` never indexes past the buffer and rejects non-printable descriptor text (falling back to the numeric form). The registry path built from `monitorDevicePath` only accepts `DISPLAY` paths with `[A-Za-z0-9&_-]` parts.
 - GUI single-instance channel: same directory/pipe protections as the daemon's, one payload-free command (`show`), so another local process of yours can at most pop the settings window open.
-- Daemon IPC: a per-user 0700 directory in `$XDG_RUNTIME_DIR` (macOS: `$TMPDIR`, same ownership/mode checks) with a 0600 socket, two payload-free commands, and capped requests (see "IPC, single instance"). Windows: a named pipe with a user-only protected DACL, first-instance squatting check, `SECURITY_IDENTIFICATION` clients and a server-SID check (see "Windows → Daemon on Windows").
+- Daemon IPC: a per-user 0700 directory in `$XDG_RUNTIME_DIR` (macOS: `$TMPDIR`, same ownership/mode checks) with a 0600 socket, three payload-free commands (`quit` only lets another process of yours stop the daemon, which it could already do by killing it), and capped requests (see "IPC, single instance"). Windows: a named pipe with a user-only protected DACL, first-instance squatting check, `SECURITY_IDENTIFICATION` clients and a server-SID check (see "Windows → Daemon on Windows").
 - State files (`apply.log`, `placements.toml`) are created 0600 in `~/.local/state/jankykvm`. They contain display keys and layouts, no USB serials.
 
 ## Dependencies

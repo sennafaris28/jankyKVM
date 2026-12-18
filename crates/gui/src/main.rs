@@ -2,8 +2,10 @@
 //!
 //! Process model (spec): a separate process from the daemon. It edits the
 //! config file, writes it atomically, and asks the daemon to `reload` over the
-//! per-user socket. Closing the window hides it to the tray; "Quit" exits the
-//! GUI only. A GUI crash can't take switching down: the daemon is untouched.
+//! per-user socket. Closing the window hides it to the tray; the tray's
+//! "Quit jankyKVM" also stops the daemon (`quit` over its socket), so
+//! switching stops until the next login or `jankykvm run`. A GUI *crash*
+//! can't take switching down: the daemon is untouched.
 //!
 //! Threads: the Slint UI thread owns all state (`APP`, thread-local). USB
 //! hotplug, the display backend and the status poller run on their own
@@ -714,6 +716,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     });
     tray.on_quit(|| {
+        // Stop the daemon first (it acks as soon as `quit` is queued and
+        // finishes any switch in progress before exiting). Not running is fine.
+        match jankykvm_daemon::ipc::request("quit") {
+            Ok(r) if r.contains("\"ok\":true") => {}
+            Ok(r) => eprintln!(
+                "jankykvm-gui: daemon refused quit: {}",
+                jankykvm_core::usb::sanitize_for_terminal(&r, 200)
+            ),
+            Err(e) => eprintln!("jankykvm-gui: daemon not stopped: {e}"),
+        }
         with_app(App::quit);
     });
 

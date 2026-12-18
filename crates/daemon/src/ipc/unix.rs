@@ -224,10 +224,18 @@ mod tests {
         let stats = Arc::new(Mutex::new("{\"ok\":true}".to_owned()));
         let reloads = Arc::new(Mutex::new(0));
         let r2 = reloads.clone();
+        let quits = Arc::new(Mutex::new(0));
+        let q2 = quits.clone();
         let sock = serve_lines(&base, Endpoint::Daemon, move |line| {
-            super::super::answer(line, &stats, &|super::super::Request::Reload(tx)| {
-                *r2.lock().unwrap() += 1;
-                tx.send("{\"ok\":true,\"reloaded\":true}".into()).is_ok()
+            super::super::answer(line, &stats, &|r| match r {
+                super::super::Request::Reload(tx) => {
+                    *r2.lock().unwrap() += 1;
+                    tx.send("{\"ok\":true,\"reloaded\":true}".into()).is_ok()
+                }
+                super::super::Request::Quit => {
+                    *q2.lock().unwrap() += 1;
+                    true
+                }
             })
         })
         .unwrap();
@@ -243,7 +251,9 @@ mod tests {
         assert!(ask("reload").contains("reloaded"));
         assert!(ask("apply on_connect").contains("unknown command"));
         assert!(ask(&"x".repeat(500)).contains("unknown command"));
+        assert!(ask("quit").contains("\"stopping\":true"));
         assert_eq!(*reloads.lock().unwrap(), 1);
+        assert_eq!(*quits.lock().unwrap(), 1);
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

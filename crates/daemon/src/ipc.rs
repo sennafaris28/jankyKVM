@@ -1,8 +1,9 @@
 //! Per-user control channel and single-instance lock.
 //!
-//! Exactly two commands, no payload: `stats` (read-only) and `reload`
-//! (re-read the config file from disk). Nothing else is accepted, so nothing
-//! over IPC can carry a profile, a path or a command line. One request line,
+//! Exactly three commands, no payload: `stats` (read-only), `reload`
+//! (re-read the config file from disk) and `quit` (stop the daemon cleanly;
+//! used by the tray's Quit and `jankykvm stop`). Nothing else is accepted, so
+//! nothing over IPC can carry a profile, a path or a command line. One request line,
 //! one JSON reply line.
 //!
 //! The settings app (`jankykvm-gui`) has its own, separate endpoint with
@@ -218,6 +219,9 @@ pub mod gui_instance {
 /// What the server asks the event loop to do.
 pub enum Request {
     Reload(mpsc::SyncSender<String>),
+    /// Stop after the current step. Queued behind anything already in the
+    /// loop, so it never interrupts an apply.
+    Quit,
 }
 
 /// The reply to one request line. `stats` is answered from the shared
@@ -235,7 +239,17 @@ fn answer(line: &str, stats: &Mutex<String>, to_loop: &impl Fn(Request) -> bool)
                 err_json("the daemon's event loop has stopped")
             }
         }
-        _ => err_json("unknown command; only `stats` and `reload` exist"),
+        // Answered as soon as it's queued (the loop may be mid-apply for up
+        // to ~25 s); the daemon exits with status 0 once the loop gets to it,
+        // so systemd/launchd/Task Scheduler don't restart it.
+        "quit" => {
+            if to_loop(Request::Quit) {
+                serde_json::json!({ "ok": true, "stopping": true }).to_string()
+            } else {
+                err_json("the daemon's event loop has stopped")
+            }
+        }
+        _ => err_json("unknown command; only `stats`, `reload` and `quit` exist"),
     }
 }
 

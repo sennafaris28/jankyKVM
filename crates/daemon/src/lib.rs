@@ -243,11 +243,12 @@ pub fn run(config_path: PathBuf) -> Result<(), String> {
 
     let stats = Arc::new(Mutex::new(String::new()));
     let ipc_tx = std::sync::Mutex::new(tx);
-    let sock = ipc::serve(&dir, stats.clone(), move |ipc::Request::Reload(reply)| {
-        ipc_tx
-            .lock()
-            .map(|t| t.send(Msg::Reload(reply)).is_ok())
-            .unwrap_or(false)
+    let sock = ipc::serve(&dir, stats.clone(), move |req| {
+        let msg = match req {
+            ipc::Request::Reload(reply) => Msg::Reload(reply),
+            ipc::Request::Quit => Msg::Shutdown,
+        };
+        ipc_tx.lock().map(|t| t.send(msg).is_ok()).unwrap_or(false)
     })?;
 
     let periodic = metrics::Periodic::new(&cfg.watchdog, std::time::Duration::from_secs(60));
@@ -336,6 +337,7 @@ impl Daemon<'_> {
                     return Err(format!("USB watch ended: {why}"));
                 }
                 Some(Msg::Shutdown) => {
+                    (self.log)("stopping: quit requested".into());
                     self.flush_log();
                     return Ok(());
                 }

@@ -1,4 +1,4 @@
-//! `jankykvm run | stats | reload`.
+//! `jankykvm run | stats | reload | stop`.
 
 use crate::Res;
 
@@ -121,4 +121,23 @@ pub(crate) fn reload() -> Res {
         jankykvm_core::usb::sanitize_for_terminal(v["message"].as_str().unwrap_or("reloaded"), 500)
     );
     Ok(())
+}
+
+/// Ask the daemon to quit, then wait until it's gone (it finishes a switch in
+/// progress first, up to ~25 s with a waking monitor and a rollback).
+pub(crate) fn stop() -> Res {
+    let pid = ask("stats").ok().map(|v| v["pid"].to_string());
+    ask("quit")?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    while std::time::Instant::now() < deadline {
+        if jankykvm_daemon::ipc::request("stats").is_err() {
+            println!(
+                "daemon stopped (pid {}). It starts again at next login if autostart is installed; `jankykvm run` starts it now.",
+                pid.as_deref().unwrap_or("?")
+            );
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    Err("the daemon accepted `quit` but is still running after 40 s".into())
 }
