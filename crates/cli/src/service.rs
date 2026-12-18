@@ -1058,6 +1058,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "simulates Linux/macOS paths; Path::join uses `\\` on a Windows host"
+    )]
     fn linux_install_reloads_then_restarts() {
         let s = plan_install(&env(Os::Linux), true).unwrap();
         assert_eq!(
@@ -1106,6 +1110,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "simulates Linux/macOS paths; Path::join uses `\\` on a Windows host"
+    )]
     fn no_gui_skips_the_tray() {
         let s = plan_install(&env(Os::Linux), false).unwrap();
         assert!(
@@ -1119,6 +1127,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "simulates Linux/macOS paths; Path::join uses `\\` on a Windows host"
+    )]
     fn config_path_is_passed_through_and_quoted() {
         let mut e = env(Os::Linux);
         e.config = Some("/home/u/my cfg/jankykvm.toml".into());
@@ -1145,6 +1157,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "simulates Linux/macOS paths; Path::join uses `\\` on a Windows host"
+    )]
     fn mac_plists_and_bootstrap() {
         let s = plan_install(&env(Os::Mac), true).unwrap();
         let r = runs(&s);
@@ -1212,7 +1228,14 @@ mod tests {
 
     #[test]
     fn uninstall_removes_everything_install_adds() {
-        for os in [Os::Linux, Os::Mac, Os::Windows] {
+        // Linux/macOS plans are only simulated on a Unix host (Path::join
+        // uses the host's separator); Windows plans work on every host.
+        let oses: &[Os] = if cfg!(windows) {
+            &[Os::Windows]
+        } else {
+            &[Os::Linux, Os::Mac, Os::Windows]
+        };
+        for &os in oses {
             let e = env(os);
             let ins = plan_install(&e, true).unwrap();
             let un = plan_uninstall(&e, false).unwrap();

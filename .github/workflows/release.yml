@@ -95,7 +95,7 @@ jobs:
 
       - name: Test
         if: matrix.test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
       - name: Build
         run: cargo build --release --locked --target "$TARGET" -p jankykvm -p jankykvm-gui
