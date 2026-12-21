@@ -744,7 +744,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         with_app(App::quit);
     });
 
-    if let Err(e) = primary.serve(|| post(|a| a.raise())) {
+    // `quit` on the GUI channel (from `service install`/`uninstall`) exits
+    // the GUI only; the tray menu's Quit additionally stops the daemon.
+    if let Err(e) = primary.serve(|| post(|a| a.raise()), || post(App::quit)) {
         eprintln!("jankykvm-gui: single-instance channel unavailable: {e}");
     }
 

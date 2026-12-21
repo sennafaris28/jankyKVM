@@ -6,9 +6,10 @@
 //! nothing over IPC can carry a profile, a path or a command line. One request line,
 //! one JSON reply line.
 //!
-//! The settings app (`jankykvm-gui`) has its own, separate endpoint with
-//! exactly one command, `show`, so launching it a second time raises the
-//! running window instead of starting a duplicate (see [`gui_instance`]).
+//! The settings app (`jankykvm-gui`) has its own, separate endpoint with two
+//! commands: `show` (a second launch raises the running window instead of
+//! starting a duplicate) and `quit` (exit the GUI only, so `service install`
+//! can replace an older tray). See [`gui_instance`].
 //!
 //! Transports:
 //! - Unix ([`unix`]): socket in a 0700 directory under `$XDG_RUNTIME_DIR`.
@@ -144,21 +145,54 @@ pub mod gui_instance {
     }
 
     impl Primary {
-        /// Answer `show` by calling `on_show` (from the IPC thread).
-        pub fn serve(&self, on_show: impl Fn() + Send + 'static) -> Result<(), String> {
+        /// Answer `show` / `quit` by calling the callbacks (from the IPC thread).
+        pub fn serve(
+            &self,
+            on_show: impl Fn() + Send + 'static,
+            on_quit: impl Fn() + Send + 'static,
+        ) -> Result<(), String> {
             let Some(dir) = &self.dir else { return Ok(()) };
-            serve_lines(dir, Endpoint::Gui, move |line| answer(line, &on_show)).map(|_| ())
+            serve_lines(dir, Endpoint::Gui, move |line| {
+                answer(line, &on_show, &on_quit)
+            })
+            .map(|_| ())
         }
     }
 
     /// The reply to one request line on the GUI channel.
-    pub(super) fn answer(line: &str, on_show: &impl Fn()) -> String {
-        if line.trim() == "show" {
-            on_show();
-            serde_json::json!({ "ok": true }).to_string()
-        } else {
-            err_json("unknown command; only `show` exists")
+    pub(super) fn answer(line: &str, on_show: &impl Fn(), on_quit: &impl Fn()) -> String {
+        match line.trim() {
+            "show" => on_show(),
+            "quit" => on_quit(),
+            _ => return err_json("unknown command; only `show` and `quit` exist"),
         }
+        serde_json::json!({ "ok": true }).to_string()
+    }
+
+    /// Ask a running settings app to exit (GUI only; the daemon is not
+    /// touched) and wait until it has released its lock. `Ok(false)`: none
+    /// was running. A tray from before 0.1.6 doesn't know `quit` and is left
+    /// running (it's replaced at the next login).
+    pub fn ask_quit() -> Result<bool, String> {
+        let dir = super::runtime_dir()?;
+        if try_lock(&dir, Endpoint::Gui.lock_name())?.is_some() {
+            return Ok(false);
+        }
+        let r = request_at(Endpoint::Gui, "quit", IO_TIMEOUT)?;
+        if !r.contains("\"ok\":true") {
+            return Err(
+                "the running tray is older than 0.1.6 and can't be asked to quit; it's replaced at next login (or Quit it from the tray)".into(),
+            );
+        }
+        // Quitting reverts a pending Test first, which can take a few seconds.
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            if try_lock(&dir, Endpoint::Gui.lock_name())?.is_some() {
+                return Ok(true);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Err("the running tray accepted `quit` but is still running after 15 s".into())
     }
 
     /// Take the GUI lock or hand over to the running instance. `show`: ask it
@@ -278,16 +312,22 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     #[test]
-    fn gui_channel_only_knows_show() {
+    fn gui_channel_only_knows_show_and_quit() {
         let shown = AtomicU32::new(0);
+        let quit = AtomicU32::new(0);
         let on_show = || {
             shown.fetch_add(1, Ordering::Relaxed);
         };
-        assert!(gui_instance::answer("show\n", &on_show).contains("\"ok\":true"));
-        for bad in ["stats", "reload", "show now", "", "quit"] {
-            assert!(gui_instance::answer(bad, &on_show).contains("unknown command"));
+        let on_quit = || {
+            quit.fetch_add(1, Ordering::Relaxed);
+        };
+        assert!(gui_instance::answer("show\n", &on_show, &on_quit).contains("\"ok\":true"));
+        assert!(gui_instance::answer("quit\n", &on_show, &on_quit).contains("\"ok\":true"));
+        for bad in ["stats", "reload", "show now", "", "quit now"] {
+            assert!(gui_instance::answer(bad, &on_show, &on_quit).contains("unknown command"));
         }
         assert_eq!(shown.load(Ordering::Relaxed), 1);
+        assert_eq!(quit.load(Ordering::Relaxed), 1);
     }
 
     #[test]

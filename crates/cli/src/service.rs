@@ -89,6 +89,15 @@ pub enum Step {
         args: Vec<String>,
         may_fail: bool,
     },
+    /// Ask a running `jankykvm-gui` to exit over its own channel (GUI only,
+    /// not the daemon), so the new tray can start. Failure is not fatal.
+    QuitTray,
+    /// Start a program we just installed, detached (own process group, no
+    /// stdio), and don't wait for it. Failure is not fatal.
+    Spawn {
+        exe: PathBuf,
+        args: Vec<String>,
+    },
 }
 
 impl fmt::Display for Step {
@@ -103,6 +112,14 @@ impl fmt::Display for Step {
             }
             Step::Remove(p) => write!(f, "remove {}", p.display()),
             Step::RemoveDir(p) => write!(f, "remove dir {} (recursive)", p.display()),
+            Step::QuitTray => f.write_str("ask a running jankykvm-gui to quit (GUI only)"),
+            Step::Spawn { exe, args } => {
+                write!(f, "start {}", exe.display())?;
+                for a in args {
+                    write!(f, " {a}")?;
+                }
+                f.write_str("   (detached)")
+            }
             Step::Run {
                 exe,
                 args,
@@ -434,6 +451,10 @@ pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
         None
     };
     let mut steps = vec![Step::Mkdir(env.bin_dir.clone())];
+    if gui {
+        // An older tray would otherwise keep running (single instance).
+        steps.push(Step::QuitTray);
+    }
     match env.os {
         Os::Linux => {
             let sc = tool(env, "systemctl")?;
@@ -473,6 +494,14 @@ pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
             steps.push(run(&sc, &["--user", "daemon-reload"], false));
             steps.push(run(&sc, &["--user", "enable", UNIT], false));
             steps.push(run(&sc, &["--user", "restart", UNIT], false));
+            // Start the tray now instead of at next login (Windows /Run and
+            // macOS bootstrap already do).
+            if gui_src.is_some() {
+                let gexe = env.bin_dir.join(exe_name(env.os, "jankykvm-gui"));
+                let mut args = cfg.clone();
+                args.push("--hidden".into());
+                steps.push(Step::Spawn { exe: gexe, args });
+            }
         }
         Os::Mac => {
             let lc = tool(env, "launchctl")?;
@@ -594,7 +623,7 @@ pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
 
 /// Steps for `service uninstall`. `purge`: also delete config and state.
 pub fn plan_uninstall(env: &Env, purge: bool) -> Result<Vec<Step>, String> {
-    let mut steps = vec![];
+    let mut steps = vec![Step::QuitTray];
     let bins: &[&str] = match env.os {
         Os::Windows => &["jankykvm", "jankykvmd", "jankykvm-gui"],
         _ => &["jankykvm", "jankykvm-gui"],
@@ -831,9 +860,30 @@ fn remove_dir_guarded(p: &Path) -> Result<(), String> {
     }
 }
 
+/// Start `exe` without waiting: own process group (a Ctrl+C in this terminal
+/// doesn't reach it), stdio to /dev/null. It outlives us (re-parented when
+/// we exit).
+fn spawn_detached(exe: &Path, args: &[String]) -> Result<(), String> {
+    let mut c = std::process::Command::new(exe);
+    c.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+    }
+    c.spawn()
+        .map(drop)
+        .map_err(|e| format!("{}: {e}", exe.display()))
+}
+
 fn execute(step: &Step) -> Result<(), String> {
     match step {
         Step::Mkdir(p) => std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display())),
+        Step::QuitTray => jankykvm_daemon::ipc::gui_instance::ask_quit().map(|_| ()),
+        Step::Spawn { exe, args } => spawn_detached(exe, args),
         Step::CopyExe { from, to } => copy_exe(from, to),
         Step::Write { path, contents } => jankykvm_core::config::write_atomic(path, contents)
             .map_err(|e| format!("{}: {e}", path.display())),
@@ -881,7 +931,10 @@ fn perform(steps: &[Step], dry_run: bool, uninstall: bool) -> Res {
         match execute(s) {
             Ok(()) => {}
             Err(e) => {
-                let may_fail = matches!(s, Step::Run { may_fail: true, .. });
+                let may_fail = matches!(
+                    s,
+                    Step::Run { may_fail: true, .. } | Step::QuitTray | Step::Spawn { .. }
+                );
                 // Uninstall keeps going so one stuck file doesn't leave the
                 // service half-removed; install stops at the first error.
                 if may_fail || uninstall {
@@ -1094,6 +1147,16 @@ mod tests {
         assert!(la.contains(&format!("Icon={icon}\n")), "{la}");
         assert!(la.contains("Name=jankyKVM\n") && !la.contains("NoDisplay"));
         assert_eq!(written(&s, ICON_FILE).as_bytes(), ICON_SVG);
+        // Old tray asked to quit first; new one started last, detached,
+        // hidden, from the installed copy (after the service restart).
+        assert_eq!(s[1], Step::QuitTray);
+        assert_eq!(
+            s.last(),
+            Some(&Step::Spawn {
+                exe: "/home/u/.local/bin/jankykvm-gui".into(),
+                args: vec!["--hidden".into()],
+            })
+        );
         assert!(s.iter().any(
             |x| matches!(x, Step::Write { path, .. } if path == Path::new("/home/u/.local/share/applications/jankykvm.desktop"))
         ));
@@ -1119,6 +1182,10 @@ mod tests {
         assert!(
             !s.iter()
                 .any(|x| matches!(x, Step::Write { path, .. } if path.ends_with(DESKTOP) || path.ends_with(LAUNCHER) || path.ends_with(ICON_FILE)))
+        );
+        assert!(
+            !s.iter()
+                .any(|x| matches!(x, Step::QuitTray | Step::Spawn { .. }))
         );
         let mut e = env(Os::Linux);
         e.gui = None;
@@ -1239,6 +1306,7 @@ mod tests {
             let e = env(os);
             let ins = plan_install(&e, true).unwrap();
             let un = plan_uninstall(&e, false).unwrap();
+            assert_eq!(un[0], Step::QuitTray, "{os:?}");
             let removed: Vec<&PathBuf> = un
                 .iter()
                 .filter_map(|s| match s {
