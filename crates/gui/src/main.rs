@@ -17,8 +17,9 @@
 //! a second `--hidden` launch just exits. See `jankykvm_daemon::ipc::gui_instance`.
 //!
 //! `--hidden` (used by the login autostart) starts in the tray without
-//! opening the window. With no tray host it exits instead, since a hidden
-//! window would be unreachable. On Windows it's a GUI-subsystem binary, so no
+//! opening the window. It waits up to 60 s for a tray host (the shell's
+//! extension may register after autostart runs); with none it exits, since
+//! a hidden window would be unreachable. On Windows it's a GUI-subsystem binary, so no
 //! console window opens next to it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -43,6 +44,8 @@ use std::time::Duration;
 /// Same window as the CLI prompt (owner decision, step 4): 30 s.
 const KEEP_SECS: i32 = 30;
 const IDENTIFY_FOR: Duration = Duration::from_secs(2);
+/// `--hidden` at login: how long to wait for the tray host to appear.
+const TRAY_WAIT: Duration = Duration::from_secs(60);
 
 struct App {
     window: AppWindow,
@@ -508,6 +511,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .or_else(jankykvm_core::config::default_path)
         .ok_or("can't find the config directory")?;
 
+    let mut tray_ok = tray_host_present();
+    if hidden && !tray_ok {
+        // At login, autostart can run before the shell's AppIndicator
+        // extension has registered the tray host (seen live 21/12/2026), so
+        // wait for it instead of checking once.
+        let deadline = std::time::Instant::now() + TRAY_WAIT;
+        while !tray_ok && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(500));
+            tray_ok = tray_host_present();
+        }
+        if !tray_ok {
+            eprintln!(
+                "jankykvm-gui: --hidden but no tray host after {} s (GNOME: AppIndicator extension); not starting",
+                TRAY_WAIT.as_secs()
+            );
+            return Ok(());
+        }
+    }
+
     use jankykvm_daemon::ipc::gui_instance::{self, Start};
     let (start, note) = gui_instance::start(!hidden);
     if let Some(n) = note {
@@ -535,13 +557,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let (saved, work, msg) = load(&cfg_path);
     let worker = worker::spawn(|r| post(move |a| a.on_worker(r)));
-    let tray_ok = tray_host_present();
-    if hidden && !tray_ok {
-        eprintln!(
-            "jankykvm-gui: --hidden but no tray host (GNOME: AppIndicator extension); not starting"
-        );
-        return Ok(());
-    }
     let visible = Arc::new(AtomicBool::new(!hidden));
 
     // USB: live list from the same watcher the daemon uses.

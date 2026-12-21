@@ -648,7 +648,7 @@ How install protects itself:
 
 No app-menu entry on macOS or Windows yet: macOS would need a signed `.app` bundle, and Windows a Start-menu shortcut (`.lnk`, written through COM). Launch the GUI with `jankykvm gui` there, or from the tray.
 
-GUI `--hidden`: starts in the tray without opening the window. With no tray host (GNOME without the AppIndicator extension) it exits instead, since an invisible window would be unreachable.
+GUI `--hidden`: starts in the tray without opening the window. At login the tray host can register *after* autostart runs (GNOME's AppIndicator extension did, 21/12/2026), so it waits up to 60 s for one, before taking the single-instance lock. With still no tray host (GNOME without the extension) it exits, since an invisible window would be unreachable.
 
 Verified here (Linux, 17/12/2026):
 - `service install --dry-run` and `service uninstall --dry-run --purge` on this machine;
