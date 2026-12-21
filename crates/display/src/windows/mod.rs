@@ -18,9 +18,10 @@ use jankykvm_core::display::{
 };
 use jankykvm_core::profile::Target;
 use windows_sys::Win32::Devices::Display::{
-    DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE,
-    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
-    DISPLAYCONFIG_MODE_INFO_TYPE_TARGET, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_RATIONAL,
+    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+    DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE, DISPLAYCONFIG_MODE_INFO,
+    DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_MODE_INFO_TYPE_TARGET,
+    DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_RATIONAL, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
     DISPLAYCONFIG_TARGET_DEVICE_NAME, DISPLAYCONFIG_TARGET_PREFERRED_MODE,
     DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ALL_PATHS, QDC_ONLY_ACTIVE_PATHS,
     QUERY_DISPLAY_CONFIG_FLAGS, QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY,
@@ -28,7 +29,9 @@ use windows_sys::Win32::Devices::Display::{
 };
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LUID, POINTL};
 use windows_sys::Win32::Graphics::Gdi::{
-    DISPLAYCONFIG_PATH_ACTIVE, DISPLAYCONFIG_PATH_MODE_IDX_INVALID,
+    CDS_TEST, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL,
+    DISPLAYCONFIG_PATH_ACTIVE, DISPLAYCONFIG_PATH_MODE_IDX_INVALID, DM_DISPLAYFREQUENCY,
+    DM_PELSHEIGHT, DM_PELSWIDTH, EnumDisplaySettingsW,
 };
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_BINARY, RegGetValueW};
 
@@ -163,6 +166,127 @@ fn target_name(l: LUID, id: u32) -> Option<DISPLAYCONFIG_TARGET_DEVICE_NAME> {
     // request packet (type + size set above), as the API requires.
     let r = unsafe { DisplayConfigGetDeviceInfo(&mut n.header) };
     (r == 0).then_some(n)
+}
+
+/// GDI device name (`\\.\DISPLAY1`) of an active source, for the
+/// mode-list APIs.
+fn source_gdi_name(l: LUID, source: u32) -> Option<Vec<u16>> {
+    let mut n = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+    n.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+    n.header.size = size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+    n.header.adapterId = l;
+    n.header.id = source;
+    // SAFETY: as in `target_name`.
+    let r = unsafe { DisplayConfigGetDeviceInfo(&mut n.header) };
+    if r != 0 {
+        return None;
+    }
+    let end = n.viewGdiDeviceName.iter().position(|&c| c == 0)?;
+    let mut v = n.viewGdiDeviceName[..end].to_vec();
+    v.push(0);
+    Some(v)
+}
+
+/// Switch a source to `width`x`height` at the refresh rate closest to `hz`
+/// (within 1 Hz) from the driver's own mode list, without saving it
+/// (`ChangeDisplaySettingsExW` flags 0 = dynamic, like our CCD calls without
+/// SDC_SAVE_TO_DATABASE). CCD can't do this: a target mode needs the full
+/// signal timing, which "2560x1440@240" doesn't give. Only size and
+/// frequency are sent, so the position is left alone.
+fn set_gdi_mode(dev: &[u16], width: u32, height: u32, hz: f64) -> Result<u32, String> {
+    let want = hz.round() as i64;
+    let mut best: Option<DEVMODEW> = None;
+    for i in 0..4096u32 {
+        let mut dm = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        // SAFETY: `dev` is a NUL-terminated device name; `dm` is a correctly
+        // sized out-parameter (dmSize set) that lives across the call.
+        if unsafe { EnumDisplaySettingsW(dev.as_ptr(), i, &mut dm) } == 0 {
+            break;
+        }
+        if dm.dmPelsWidth != width || dm.dmPelsHeight != height {
+            continue;
+        }
+        let d = (i64::from(dm.dmDisplayFrequency) - want).abs();
+        if d <= 1 && best.is_none_or(|b| d < (i64::from(b.dmDisplayFrequency) - want).abs()) {
+            best = Some(dm);
+        }
+    }
+    let mut dm = best.ok_or_else(|| format!("no {width}x{height} mode near {want} Hz"))?;
+    dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+    for flags in [CDS_TEST, 0] {
+        // SAFETY: `dev` is NUL-terminated, `dm` a filled DEVMODEW from the
+        // driver's list; null HWND and lParam are what the API expects here.
+        let r = unsafe {
+            ChangeDisplaySettingsExW(
+                dev.as_ptr(),
+                &dm,
+                std::ptr::null_mut(),
+                flags,
+                std::ptr::null(),
+            )
+        };
+        if r != DISP_CHANGE_SUCCESSFUL {
+            return Err(format!(
+                "ChangeDisplaySettingsExW{} returned {r}",
+                if flags == CDS_TEST { " (test)" } else { "" }
+            ));
+        }
+    }
+    Ok(dm.dmDisplayFrequency)
+}
+
+/// After phase 1: displays that were just turned on come back in whatever
+/// mode Windows picks (usually the monitor's 60 Hz preferred timing, seen
+/// live 21/12/2026), not the one they had. Put back the remembered mode.
+/// Failures are notes, not errors: the layout is still applied.
+fn restore_modes(target: &Target, before: &State, now: &State) -> Vec<String> {
+    let mut notes = vec![];
+    for t in target.displays.iter().filter(|t| t.enabled) {
+        let was_off = before.displays.iter().any(|d| d.key == t.key && !d.enabled);
+        let (Some(want), true) = (t.remembered.as_ref(), was_off) else {
+            continue;
+        };
+        let Some(d) = now.displays.iter().find(|d| d.key == t.key) else {
+            continue;
+        };
+        let same = d.current_mode.as_ref().is_some_and(|m| {
+            m.width == want.width
+                && m.height == want.height
+                && (m.refresh_hz - want.refresh_hz).abs() < 0.5
+        });
+        if same {
+            continue;
+        }
+        let Some(o) = now.outs.iter().find(|o| o.key == t.key) else {
+            continue;
+        };
+        let Some(source) = o.source else { continue };
+        let luid = LUID {
+            LowPart: o.adapter.0,
+            HighPart: o.adapter.1,
+        };
+        let got = d
+            .current_mode
+            .as_ref()
+            .map_or("?".into(), |m| m.to_string());
+        match source_gdi_name(luid, source)
+            .ok_or_else(|| "no GDI device name for its source".to_string())
+            .and_then(|dev| set_gdi_mode(&dev, want.width, want.height, want.refresh_hz))
+        {
+            Ok(f) => notes.push(format!(
+                "{}: Windows turned it on at {got}; restored the remembered {}x{} @ {f} Hz",
+                t.connector, want.width, want.height
+            )),
+            Err(e) => notes.push(format!(
+                "{}: couldn't restore the remembered {}x{} @ {:.0} Hz (left at {got}): {e}",
+                t.connector, want.width, want.height, want.refresh_hz
+            )),
+        }
+    }
+    notes
 }
 
 fn preferred_mode(l: LUID, id: u32) -> Option<Mode> {
@@ -599,6 +723,7 @@ impl DisplayBackend for Ccd {
         let mut calls = vec![];
         if topo_needed {
             calls.push(describe_topology(&st, &plan, offset));
+            calls.push("then: put back the remembered mode (size + refresh) of displays turned on, via ChangeDisplaySettingsExW (not saved)".into());
             calls.push("then: move the primary's source to (0,0), keeping the arrangement (or the remembered one)".into());
         } else if let Some(pl) = &layout_now {
             calls.push(describe_layout(&st, pl));
@@ -650,7 +775,15 @@ impl DisplayBackend for Ccd {
                     "displays didn't reach the requested on/off/mirror state".into(),
                 ));
             }
-            let now = read_state()?;
+            let mut now = read_state()?;
+            let mode_notes = restore_modes(target, &st, &now);
+            if !mode_notes.is_empty() {
+                report.notes.extend(mode_notes);
+                // Let the mode change land before planning positions (sizes
+                // may have changed).
+                std::thread::sleep(Duration::from_millis(500));
+                now = read_state()?;
+            }
             if let Some(pl) =
                 winplan::layout(&now.outs, target).map_err(|e| self.rollback(&snap, e))?
             {

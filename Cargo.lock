@@ -2386,7 +2386,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jankykvm"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "clap",
  "dhat",
@@ -2400,7 +2400,7 @@ dependencies = [
 
 [[package]]
 name = "jankykvm-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "directories",
  "serde",
@@ -2409,7 +2409,7 @@ dependencies = [
 
 [[package]]
 name = "jankykvm-daemon"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "core-foundation-sys",
  "io-kit-sys",
@@ -2425,7 +2425,7 @@ dependencies = [
 
 [[package]]
 name = "jankykvm-display"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "jankykvm-core",
  "windows-sys 0.61.2",
@@ -2434,7 +2434,7 @@ dependencies = [
 
 [[package]]
 name = "jankykvm-gui"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "jankykvm-core",
  "jankykvm-daemon",
@@ -2448,7 +2448,7 @@ dependencies = [
 
 [[package]]
 name = "jankykvm-soak"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "clap",
  "dhat",
@@ -2460,7 +2460,7 @@ dependencies = [
 
 [[package]]
 name = "jankykvm-usb"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "futures-lite",
  "jankykvm-core",

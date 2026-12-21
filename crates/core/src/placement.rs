@@ -60,10 +60,23 @@ impl Placements {
     /// Record every display that's on. Returns true if anything changed.
     pub fn record(&mut self, current: &[Display]) -> bool {
         let mut changed = false;
+        let on = current.iter().filter(|d| d.enabled).count();
         for d in current {
-            if let Some(p) = Placement::of(d)
-                && self.displays.get(&d.key) != Some(&p)
+            let Some(mut p) = Placement::of(d) else {
+                continue;
+            };
+            // A lone display always sits at (0, 0), which says nothing about
+            // where it goes next to the others. Keep the remembered position
+            // (mode and scale still update). Without this, unplug → replug
+            // overwrote it with (0, 0), the remembered layout overlapped and
+            // was thrown away (seen live on Windows, 21/12/2026).
+            if on == 1
+                && let Some(old) = self.displays.get(&d.key)
             {
+                p.x = old.x;
+                p.y = old.y;
+            }
+            if self.displays.get(&d.key) != Some(&p) {
                 self.displays.insert(d.key.clone(), p);
                 changed = true;
             }
@@ -195,6 +208,30 @@ mod tests {
         assert!(p.get("b").is_none());
         let text = toml::to_string_pretty(&p).unwrap();
         assert_eq!(toml::from_str::<Placements>(&text).unwrap(), p);
+    }
+
+    #[test]
+    fn a_lone_display_keeps_its_remembered_position() {
+        let at = |key: &str, x: i32, y: i32, hz: f64| {
+            let mut d = disp(key, true, hz, 1920);
+            d.position = Some((x, y));
+            d
+        };
+        let mut p = Placements::default();
+        // Both on: XG27-like primary at 0,0, the other to its right.
+        p.record(&[at("big", 0, 0, 240.0), at("side", 2560, 60, 144.0)]);
+        // Unplugged: "big" off, "side" alone and moved to 0,0.
+        let mut big_off = disp("big", false, 0.0, 0);
+        big_off.position = None;
+        p.record(&[big_off, at("side", 0, 0, 120.0)]);
+        let side = p.get("side").unwrap();
+        assert_eq!((side.x, side.y), (2560, 60), "position kept");
+        assert_eq!(side.refresh_hz, 120.0, "mode still learned");
+        let big = p.get("big").unwrap();
+        assert_eq!((big.x, big.y, big.refresh_hz), (0, 0, 240.0));
+        // Two on again: positions are learned normally.
+        p.record(&[at("big", 0, 0, 240.0), at("side", -1920, 0, 144.0)]);
+        assert_eq!(p.get("side").unwrap().x, -1920);
     }
 
     #[test]
