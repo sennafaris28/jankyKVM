@@ -11,6 +11,8 @@
 //! manual fallback only (it can't target one specific monitor).
 #![allow(unsafe_code)]
 
+mod icons;
+
 use std::time::{Duration, Instant};
 
 use jankykvm_core::display::{
@@ -754,6 +756,9 @@ impl DisplayBackend for Ccd {
         }
 
         let snap = query(QDC_ONLY_ACTIVE_PATHS)?;
+        if target.restore_icons {
+            icons::save(&st.displays, &mut report.notes);
+        }
         let waking = target
             .displays
             .iter()
@@ -810,6 +815,11 @@ impl DisplayBackend for Ccd {
             return Err(self.rollback(&snap, "displays didn't reach the requested layout".into()));
         }
         report.applied = true;
+        if target.restore_icons
+            && let Ok(after) = read_state()
+        {
+            icons::restore(&after.displays, &mut report.notes);
+        }
         Ok(report)
     }
 

@@ -99,6 +99,7 @@ fn empty_config() -> Config {
             ..Safety::default()
         },
         watchdog: Watchdog::default(),
+        desktop: Default::default(),
     }
 }
 

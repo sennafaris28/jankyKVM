@@ -62,6 +62,11 @@ impl MockDisplayBackend {
         ])
     }
 
+    /// Replace the display list (simulates a hotplug or an outside change).
+    pub fn set_state(&self, displays: Vec<Display>) {
+        *self.lock() = displays;
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Display>> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }

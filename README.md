@@ -134,6 +134,7 @@ The schema is the one in the spec: `[trigger]`, `[[displays]]` with per-event ac
 Loading is strict:
 - Unknown keys are an error, and so is a bad action like `"off"`.
 - Bad VID/PID, more than one `enable_primary` per event, mirroring yourself, mirror loops or chains, and mirroring a display set to `disable` are all rejected.
+- `[desktop]` is optional and has one key, `restore_icons` (default `true`, Windows only; see "Windows" below).
 - A world-writable file is refused. Saves go through a 0600 temp file, then fsync, then rename.
 - Errors tied to a display carry its key, so the GUI can show them on that row.
 
@@ -220,6 +221,7 @@ The pipeline is level-triggered. A USB event only means "look again". After the 
 - A real change produces exactly one apply.
 - Startup state is adopted, not acted on: starting the daemon never switches anything.
 - `reload` adopts the current presence the same way.
+- **A configured monitor being plugged in also counts as "look again"** (since v0.1.8). Every 3 s the daemon lists the connected monitors (one query on the already-open connection: Mutter D-Bus, `QueryDisplayConfig`, CoreGraphics). If a monitor that has a rule in the config appears, it re-applies the profile for the trigger's *current* state through the same gates below. Why: the OS turns a freshly plugged monitor on with its own saved layout. Seen live 22/12/2026: dongle out, `on_disconnect` had already run while the XG27 wasn't connected, then the XG27 was plugged in over HDMI and GNOME made it primary. Monitors without a rule are ignored, the check pauses while asleep, and jankyKVM's own applies re-baseline the list so they never count as hotplugs. Counted as `monitor_hotplugs` in `stats`. Idle cost measured live: fds and RSS unchanged (15 fds, ~6 MB).
 
 On a pending change, these gates run in order and are re-checked at every wake-up:
 
@@ -403,6 +405,7 @@ Everything in this section compiles for `x86_64-pc-windows-msvc` and passes clip
   - Any failure or a read-back mismatch restores the snapshot (`QDC_ONLY_ACTIVE_PATHS`, re-applied with `SDC_USE_SUPPLIED_DISPLAY_CONFIG`).
 - **`--verify`** uses `SDC_VALIDATE` (Windows checks the config without applying it). It covers phase 1, or phase 2 when the topology doesn't change; when both are needed, phase 2 can only be planned after phase 1 really happened.
 - **Temporary, like Mutter's method 1:** no `SDC_SAVE_TO_DATABASE`. Windows' saved layout for this monitor set is untouched, so a reboot (or plugging a monitor) restores it.
+- **Desktop icons** (`[desktop] restore_icons`, default `true`; Windows only). Explorer keeps desktop icons on the primary monitor, and when a switch makes a smaller monitor primary it reflows them all and never puts them back. So before every real apply jankyKVM saves the icon positions under the monitor layout they were arranged for (which displays are on, where, and at what size). After a confirmed apply, if the new layout has a saved arrangement, it waits 1.5 s for Explorer's reflow, moves the icons back, then checks again 2.5 s later. It uses Explorer's documented desktop view (`IShellWindows::FindWindowSW(CSIDL_DESKTOP)` → `IShellBrowser` → `IFolderView::GetItemPosition` / `SelectAndPositionItems`) on its own short-lived COM thread. Positions are stored in `%LOCALAPPDATA%\jankykvm\data\desktop-icons.toml` (cache, capped at 8 layouts, safe to delete); icon names never reach the logs. Limits: with Explorer's **Auto arrange** on, positions can't be set, so jankyKVM leaves them alone and says so. A layout gets its arrangement the first time you switch *away* from it, so the first switch after installing only saves. Icons are not restored after a rollback or a "keep? → no" revert. Set `restore_icons = false` under `[desktop]` to turn it off.
 - **Mirroring across two GPUs** isn't possible with CCD (a source belongs to one adapter); the planner refuses it with a clear error.
 - `DisplaySwitch.exe /internal|/external|/extend|/clone` is a **manual fallback only**: it can't target one specific monitor, so jankyKVM never calls it.
 
@@ -421,7 +424,7 @@ Everything in this section compiles for `x86_64-pc-windows-msvc` and passes clip
 - Autostart: `jankykvm service install` (step 10) registers Task Scheduler at-logon tasks running `jankykvmd.exe` (no console window; logs to `%LOCALAPPDATA%\jankykvm\data\daemon.log`) and `jankykvm-gui.exe --hidden`. See "Install / autostart".
 
 ### `unsafe`
-Windows needs FFI, so `unsafe` exists only in `display/src/windows/`, `daemon/src/win/`, `daemon/src/ipc/windows.rs`, `daemon/src/session_windows.rs` and `daemon/src/metrics_windows.rs` (each opts in with `#![allow(unsafe_code)]` against the workspace `deny`). Every block has a `// SAFETY:` comment, enforced by clippy's `undocumented_unsafe_blocks` lint (workspace-wide, so it's an error under `-D warnings`). 53 annotated sites; none elsewhere.
+Windows needs FFI, so `unsafe` exists only in `display/src/windows/`, `daemon/src/win/`, `daemon/src/ipc/windows.rs`, `daemon/src/session_windows.rs` and `daemon/src/metrics_windows.rs` (each opts in with `#![allow(unsafe_code)]` against the workspace `deny`). Every block has a `// SAFETY:` comment, enforced by clippy's `undocumented_unsafe_blocks` lint (workspace-wide, so it's an error under `-D warnings`). Every site is annotated (76 `SAFETY` comments as of v0.1.8); none elsewhere.
 
 ### Windows: test script
 For when you're at the Windows box. **Steps 5+ change your displays for real.** Run them in a PowerShell window you can see on the laptop panel, so you're never stuck on a black external screen.
@@ -722,6 +725,7 @@ If the daemon caused it, stop it first: Ctrl+C in its terminal, or `pkill -x jan
 | `directories` 6 | Per-user config and state dirs on all three OSes (required by the spec); the CLI also uses it for the install dirs (already in the tree via `core`) |
 | `windows-sys` 0.61 (Windows only) | CCD display API, registry (EDID), WTS lock state, power notifications, named pipes, process metrics. It's the **same version nusb already pulls in on Windows**, so step 8 added **no new crate** (Cargo.lock: 581 before and after). Chosen over the `windows` crate the spec names: same Microsoft bindings, raw and lighter, and already in the tree. |
 | `libc` 0.2, `core-foundation-sys` 0.8, `io-kit-sys` 0.5 (macOS only, daemon) | `proc_pidinfo`/`getrusage` metrics; CFDictionary/CFRunLoop for the lock probe and power thread; IOKit notification-port types. **All three were already in the macOS tree** (via `directories` and nusb), so step 9 added **no new crate**: Cargo.lock gained only 3 dependency edges, no packages. CoreGraphics and the two IOKit power functions are hand-declared. |
+| `windows` 0.62 (Windows only, display crate) | COM for the desktop-icon restore (`IShellWindows`, `IFolderView`), which `windows-sys` can't call cleanly. The **same version the GUI's Slint/winit tree already pulls in**, so Cargo.lock gained one dependency edge and **no new package** (v0.1.8). |
 | `slint` =1.19.1 + `slint-build` (GUI only) | The GUI toolkit required by the spec. Brings ~360 transitive crates (winit, AccessKit, FemtoVG, fontique/parley, ksni…), so the `jankykvm` CLI/daemon binary stays at ~110 and doesn't link any of it. |
 
 The daemon added **no new crates**. Single-instance locking uses std `File::try_lock`, the IPC is std `UnixListener`, and the event loop is std threads + `mpsc`. `signal-hook` was considered for Ctrl+C handling and isn't needed: being killed mid-wait leaves either the old or the confirmed new layout, and the lock and socket are cleaned up on the next start.

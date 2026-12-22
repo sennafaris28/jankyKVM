@@ -36,12 +36,17 @@ use jankykvm_core::placement::{self, Placements};
 use jankykvm_core::usb::{UsbDevice, UsbEvent};
 use jankykvm_display::{ApplyMode, DisplayBackend};
 use pipeline::{Outcome, Pipeline, SessionProbe, Step};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Messages into the event loop.
+/// How often the daemon checks for monitors being plugged in. One cheap
+/// query (Mutter D-Bus on an open connection, QueryDisplayConfig, CG list).
+pub const MONITOR_POLL: Duration = Duration::from_secs(3);
+
 pub enum Msg {
     /// An event plus the full device list right after it.
     Usb(UsbEvent, Vec<UsbDevice>),
@@ -276,6 +281,7 @@ pub fn run(config_path: PathBuf) -> Result<(), String> {
         periodic,
         stats,
         started_unix: pipeline::unix_now(),
+        monitor_poll: MONITOR_POLL,
         log: &mut logf,
     };
     d.run(&rx)
@@ -303,6 +309,8 @@ pub struct Daemon<'a> {
     /// Latest `stats` JSON, read by the IPC thread.
     pub stats: Arc<Mutex<String>>,
     pub started_unix: u64,
+    /// How often to check for monitors being plugged in (`MONITOR_POLL`).
+    pub monitor_poll: Duration,
     pub log: &'a mut dyn FnMut(String),
 }
 
@@ -310,9 +318,13 @@ impl Daemon<'_> {
     /// Run until `Shutdown`, the channel closes (`Ok`), or the USB watch dies (`Err`).
     pub fn run(&mut self, rx: &Receiver<Msg>) -> Result<(), String> {
         let mut wake: Option<Instant> = None;
+        // Connected monitors as of the last check (`None` = re-baseline).
+        let mut monitors: Option<BTreeSet<String>> = self.connected_monitors();
+        let mut next_monitor_check = Instant::now() + self.monitor_poll;
         self.publish();
         loop {
-            let wake_at = Some(wake.map_or(self.periodic.next, |w| w.min(self.periodic.next)));
+            let next = wake.map_or(self.periodic.next, |w| w.min(self.periodic.next));
+            let wake_at = Some(next.min(next_monitor_check));
             let msg = match wake_at {
                 Some(t) => match rx.recv_timeout(t.saturating_duration_since(Instant::now())) {
                     Ok(m) => Some(m),
@@ -342,6 +354,19 @@ impl Daemon<'_> {
                     return Ok(());
                 }
             }
+            let now = Instant::now();
+            if now >= next_monitor_check {
+                next_monitor_check = now + self.monitor_poll;
+                if self.pipeline.sleeping() {
+                    monitors = None; // displays come and go around sleep
+                } else if let Some(cur) = self.connected_monitors() {
+                    if let Some(old) = &monitors {
+                        let labels = self.configured_labels(cur.difference(old));
+                        self.pipeline.on_monitors_added(now, &labels);
+                    }
+                    monitors = Some(cur);
+                }
+            }
             wake = loop {
                 match self.pipeline.poll(Instant::now(), self.probe) {
                     Step::Idle => break None,
@@ -364,6 +389,8 @@ impl Daemon<'_> {
                         );
                         self.pipeline
                             .finished(Instant::now(), event, present, since, &out);
+                        // Our own change isn't a hotplug.
+                        monitors = self.connected_monitors();
                         if let Some(c) = &self.act_counter {
                             c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         }
@@ -376,6 +403,28 @@ impl Daemon<'_> {
             self.flush_log();
             self.publish();
         }
+    }
+
+    /// Keys of every connected monitor (on or off); `None` if the backend
+    /// can't list right now (the next check re-baselines).
+    fn connected_monitors(&self) -> Option<BTreeSet<String>> {
+        self.backend
+            .list()
+            .ok()
+            .map(|ds| ds.into_iter().map(|d| d.key).collect())
+    }
+
+    /// Labels of the configured monitors among `keys` (others are ignored:
+    /// the profiles don't mention them).
+    fn configured_labels<'k>(&self, keys: impl Iterator<Item = &'k String>) -> Vec<String> {
+        let cfg = self.pipeline.config();
+        keys.filter_map(|k| {
+            cfg.displays
+                .iter()
+                .find(|r| &r.key == k)
+                .map(|r| r.label.clone().unwrap_or_else(|| r.key.clone()))
+        })
+        .collect()
     }
 
     fn reload(&mut self) -> String {
@@ -521,6 +570,7 @@ mod tests {
             periodic: metrics::Periodic::new(&Default::default(), Duration::from_secs(3600)),
             stats: Arc::new(Mutex::new(String::new())),
             started_unix: 0,
+            monitor_poll: MONITOR_POLL,
             log: &mut logf,
         };
         d.run(&rx).unwrap();
@@ -544,6 +594,54 @@ mod tests {
             lines.iter().all(|l| !l.contains("SECRETSERIAL")),
             "{lines:?}"
         );
+    }
+
+    /// Live bug 22/12/2026: dongle out, `on_disconnect` already applied, then
+    /// the external monitor was plugged in and the OS turned it on as
+    /// primary. The daemon must notice and re-apply `on_disconnect`.
+    #[test]
+    fn monitor_plugged_in_while_absent_gets_the_disconnect_layout() {
+        let backend = MockDisplayBackend::laptop_plus_external();
+        let all = backend.list().unwrap();
+        let mut laptop_only = vec![all[0].clone()];
+        laptop_only[0].primary = true;
+        backend.set_state(laptop_only);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut lines = Vec::new();
+        let mut logf = |l: String| lines.push(l);
+        let mut d = Daemon {
+            pipeline: Pipeline::new(cfg(30), vec![]),
+            backend: &backend,
+            probe: &NeverLocked,
+            config_path: PathBuf::from("/nonexistent"),
+            placements: None,
+            write_apply_log: false,
+            act_counter: None,
+            periodic: metrics::Periodic::new(&Default::default(), Duration::from_secs(3600)),
+            stats: Arc::new(Mutex::new(String::new())),
+            started_unix: 0,
+            monitor_poll: Duration::from_millis(20),
+            log: &mut logf,
+        };
+        std::thread::scope(|sc| {
+            sc.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                // Plugged in; the OS turns it on as primary.
+                let mut v = all.clone();
+                v[0].primary = false;
+                v[1].primary = true;
+                backend.set_state(v);
+                std::thread::sleep(Duration::from_millis(400));
+                tx.send(Msg::Shutdown).unwrap();
+            });
+            d.run(&rx).unwrap();
+        });
+        let counters = d.pipeline.counters.clone();
+        let ds = backend.list().unwrap();
+        assert!(ds[0].enabled && ds[0].primary && !ds[1].enabled, "{ds:?}");
+        assert_eq!(counters.monitor_hotplugs, 1, "{lines:?}");
+        assert_eq!(backend.applies.load(Ordering::SeqCst), 1, "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("monitor plugged in")));
     }
 
     #[test]

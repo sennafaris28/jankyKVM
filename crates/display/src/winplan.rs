@@ -409,6 +409,7 @@ mod tests {
             event: Event::Connect,
             displays: d,
             notes: vec![],
+            restore_icons: false,
         }
     }
 

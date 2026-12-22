@@ -54,6 +54,9 @@ struct Pending {
     first: Instant,
     last: Instant,
     settle_until: Option<Instant>,
+    /// Re-apply even if trigger presence is unchanged: a configured monitor
+    /// was plugged in, and the OS turned it on with its own idea of a layout.
+    force: bool,
 }
 
 /// Result of one apply, as the pipeline needs to know it.
@@ -86,6 +89,8 @@ pub struct Counters {
     pub waited_for_unlock: u64,
     /// Times a change had to wait out the post-resume hold-off.
     pub waited_for_resume: u64,
+    /// Configured monitors seen plugged in (each one re-checks the layout).
+    pub monitor_hotplugs: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -201,11 +206,44 @@ impl Pipeline {
         self.log.push(desc.clone());
         self.last_event = Some(format!("{} {desc}", unix_now()));
         let first = self.pending.map_or(now, |p| p.first);
+        let force = self.pending.is_some_and(|p| p.force);
         self.pending = Some(Pending {
             first,
             last: now,
             settle_until: None,
+            force,
         });
+    }
+
+    /// Configured monitors (their labels) just showed up. The OS (GNOME,
+    /// Windows) turns a newly plugged monitor on with its own remembered
+    /// layout, which may not be the profile for the trigger's current
+    /// state; re-apply that profile through the usual gates.
+    pub fn on_monitors_added(&mut self, now: Instant, labels: &[String]) {
+        if labels.is_empty() {
+            return;
+        }
+        self.counters.monitor_hotplugs += 1;
+        let profile = if self.last_presence {
+            "on_connect"
+        } else {
+            "on_disconnect"
+        };
+        self.log.push(format!(
+            "monitor plugged in: {}; re-checking the {profile} layout",
+            labels.join(", ")
+        ));
+        let first = self.pending.map_or(now, |p| p.first);
+        self.pending = Some(Pending {
+            first,
+            last: now,
+            settle_until: None,
+            force: true,
+        });
+    }
+
+    pub fn sleeping(&self) -> bool {
+        self.sleeping
     }
 
     /// logind `PrepareForSleep`: `true` = going to sleep, `false` = resumed.
@@ -228,6 +266,7 @@ impl Pipeline {
                     first: now,
                     last: now,
                     settle_until: None,
+                    force: false,
                 });
             }
         }
@@ -271,7 +310,7 @@ impl Pipeline {
             return Step::WaitUntil(debounce_end);
         }
         let present = self.present();
-        if present == self.last_presence {
+        if present == self.last_presence && !p.force {
             self.pending = None;
             self.waiting = None;
             self.counters.collapsed += 1;
@@ -573,6 +612,43 @@ mod tests {
         let mut p = Pipeline::new(c, vec![]);
         plug(&mut p, t0);
         assert!(matches!(p.poll(ms(t0, 10), &lock), Step::Act { .. }));
+    }
+
+    #[test]
+    fn monitor_plugged_in_reapplies_the_current_profile() {
+        let t0 = Instant::now();
+        let mut p = Pipeline::new(cfg(1500, 800, 6), vec![]); // starts absent
+        p.on_monitors_added(t0, &[]);
+        assert_eq!(p.poll(t0, &NeverLocked), Step::Idle, "nothing added: no-op");
+        p.on_monitors_added(t0, &["XG27".to_owned()]);
+        let Step::WaitUntil(_) = p.poll(t0, &NeverLocked) else {
+            panic!("debounce first")
+        };
+        let mut t = t0;
+        let step = loop {
+            t += Duration::from_millis(250);
+            match p.poll(t, &NeverLocked) {
+                Step::WaitUntil(_) => continue,
+                s => break s,
+            }
+        };
+        let Step::Act { event, present, .. } = step else {
+            panic!("expected Act, got {step:?}")
+        };
+        assert_eq!((event, present), (Event::Disconnect, false));
+        assert_eq!(p.counters.monitor_hotplugs, 1);
+        assert_eq!(p.counters.collapsed, 0);
+        p.finished(t, event, present, t0, &Outcome::Noop);
+        assert_eq!(p.poll(t, &NeverLocked), Step::Idle);
+    }
+
+    #[test]
+    fn monitor_hotplug_waits_while_asleep() {
+        let t0 = Instant::now();
+        let mut p = Pipeline::new(cfg(1500, 800, 6), vec![]);
+        p.on_sleep(t0, true);
+        p.on_monitors_added(t0, &["XG27".to_owned()]);
+        assert_eq!(p.poll(ms(t0, 5000), &NeverLocked), Step::Idle);
     }
 
     #[test]

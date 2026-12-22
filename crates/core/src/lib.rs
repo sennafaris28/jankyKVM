@@ -7,6 +7,7 @@
 pub mod config;
 pub mod display;
 pub mod edid;
+pub mod icons;
 pub mod placement;
 pub mod profile;
 pub mod usb;

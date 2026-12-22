@@ -35,6 +35,8 @@ pub struct Target {
     pub event: Event,
     pub displays: Vec<TargetDisplay>,
     pub notes: Vec<String>,
+    /// `[desktop] restore_icons` (Windows backend only).
+    pub restore_icons: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,6 +189,7 @@ pub fn resolve(cfg: &Config, event: Event, current: &[Display]) -> Result<Target
         event,
         displays: out,
         notes,
+        restore_icons: cfg.desktop.restore_icons,
     })
 }
 

@@ -273,6 +273,7 @@ fn real_main() -> Result<bool, String> {
         ),
         stats: Arc::new(Mutex::new(String::new())),
         started_unix: 0,
+        monitor_poll: jankykvm_daemon::MONITOR_POLL,
         log: &mut logf,
     };
     let run = d.run(&rx);

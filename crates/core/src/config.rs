@@ -24,6 +24,33 @@ pub struct Config {
     pub safety: Safety,
     #[serde(default)]
     pub watchdog: Watchdog,
+    #[serde(default, skip_serializing_if = "Desktop::is_default")]
+    pub desktop: Desktop,
+}
+
+/// Desktop extras around a switch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Desktop {
+    /// Windows: save the desktop icon positions before a switch and put them
+    /// back after it (Explorer reflows them when the primary monitor
+    /// changes size). Ignored on Linux and macOS.
+    #[serde(default = "yes")]
+    pub restore_icons: bool,
+}
+
+impl Default for Desktop {
+    fn default() -> Self {
+        Self {
+            restore_icons: true,
+        }
+    }
+}
+
+impl Desktop {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -608,6 +635,7 @@ pub fn starter(trigger: VidPid, displays: &[crate::display::Display]) -> Config 
             ..Safety::default()
         },
         watchdog: Watchdog::default(),
+        desktop: Desktop::default(),
     }
 }
 
