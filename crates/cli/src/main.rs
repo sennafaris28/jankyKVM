@@ -1,11 +1,12 @@
 //! `jankykvm` command-line front end: `usb`, `display`, `config`, `run`,
-//! `stats`, `reload`, `doctor`, `gui`, `service`.
+//! `stats`, `reload`, `doctor`, `gui`, `service`, `update`.
 
 mod config_cmd;
 mod daemon_cmd;
 mod display_cmd;
 mod doctor;
 mod service;
+mod update_cmd;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -56,6 +57,15 @@ enum Cmd {
     /// Per-user autostart for the daemon and tray icon
     #[command(subcommand)]
     Service(ServiceCmd),
+    /// Check GitHub for a newer signed release and install it (asks first)
+    Update {
+        /// Only say whether there's a newer version
+        #[arg(long)]
+        check: bool,
+        /// Install without asking
+        #[arg(long, conflicts_with = "check")]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -69,6 +79,10 @@ enum ServiceCmd {
         /// Only the daemon, no tray icon at login
         #[arg(long)]
         no_gui: bool,
+        /// Used by the updater: replace an existing install, keeping its
+        /// choices (tray or not, custom config path)
+        #[arg(long, hide = true, conflicts_with = "no_gui")]
+        from_update: bool,
     },
     /// Stop and remove everything `install` added (config and state are kept)
     Uninstall {
@@ -183,9 +197,12 @@ fn main() -> ExitCode {
         Cmd::Stop => daemon_cmd::stop(),
         Cmd::Doctor => doctor::run(cfg_path),
         Cmd::Gui => open_gui(cfg_path),
-        Cmd::Service(ServiceCmd::Install { dry_run, no_gui }) => {
-            service::install(cfg_path, dry_run, no_gui)
-        }
+        Cmd::Service(ServiceCmd::Install {
+            dry_run,
+            no_gui,
+            from_update,
+        }) => service::install(cfg_path, dry_run, no_gui, from_update),
+        Cmd::Update { check, yes } => update_cmd::run(cfg_path, check, yes),
         Cmd::Service(ServiceCmd::Uninstall { dry_run, purge }) => {
             service::uninstall(dry_run, purge)
         }

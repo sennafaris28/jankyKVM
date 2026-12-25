@@ -16,6 +16,7 @@ jankykvm-core = { path = "../core" }
 jankykvm-usb = { path = "../usb" }
 jankykvm-display = { path = "../display" }
 jankykvm-daemon = { path = "../daemon" }
+jankykvm-update = { path = "../update" }
 # Pinned exactly: `unstable-winit-030` (identify overlay) has no semver guarantee.
 # Features: winit backend; FemtoVG (GPU) + software renderer (fallback), no Skia;
 # accessibility (AT-SPI, keyboard/screen readers); system-tray (ksni on Linux).

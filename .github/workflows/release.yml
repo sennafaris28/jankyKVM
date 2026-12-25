@@ -7,6 +7,10 @@
 # uploads its archive, `publish` adds SHA256SUMS. If a build fails, the release
 # is left without that archive; delete it and re-push the tag after fixing.
 #
+# Signing is NOT done here on purpose: the owner signs the finished archives
+# offline with scripts/sign-release.sh. `jankykvm update` ignores a release
+# until its .minisig files are uploaded. Never add the key as a secret.
+#
 # Hardening: the only third-party action is actions/checkout, pinned by commit
 # SHA (v7.0.1) and run without persisted credentials. Everything else is the
 # preinstalled `rustup`, `cargo` and `gh`. The token is read-only except in the
@@ -36,6 +40,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: The build must carry the release public key
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$REPO/contents/crates/update/release-key.pub?ref=$TAG" \
+            -H 'Accept: application/vnd.github.raw+json' | grep '^RW'
+
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -46,11 +57,13 @@ jobs:
           | Download | Platform | Status |
           |---|---|---|
           | `*-x86_64-unknown-linux-gnu.tar.gz` | Linux x86_64, GNOME (Mutter), glibc 2.39+ | tested on real hardware |
-          | `*-x86_64-pc-windows-msvc.zip` | Windows 10/11 x86_64 | **untested on real hardware** |
+          | `*-x86_64-pc-windows-msvc.zip` | Windows 10/11 x86_64 | tested on real hardware |
           | `*-aarch64-apple-darwin.tar.gz` | macOS Apple Silicon | **untested on real hardware**, unsigned |
           | `*-x86_64-apple-darwin.tar.gz` | macOS Intel | **untested on real hardware**, unsigned |
 
           **Quick start**: unpack, then `./jankykvm doctor`, `./jankykvm config init --trigger <VID:PID>`, `./jankykvm service install --dry-run`, then `./jankykvm service install`. The README in each archive has the details and the Windows/macOS test scripts.
+
+          **Already on 0.1.9 or newer?** Use "Check for updates" in the tray menu, or `jankykvm update`. It installs a release only once it's signed (`.minisig` files below).
 
           **Linux GUI** needs `libfontconfig1` (installed on any desktop).
           **macOS**: the binaries aren't signed or notarized. After you've checked the SHA256 sum, clear the quarantine flag: `xattr -d com.apple.quarantine jankykvm jankykvm-gui`.

@@ -87,10 +87,23 @@ pub(crate) fn run(cfg_path: Option<std::path::PathBuf>) -> Res {
 
     match jankykvm_daemon::ipc::request("stats") {
         Ok(l) => {
-            let pid = serde_json::from_str::<serde_json::Value>(&l)
-                .map(|v| v["pid"].to_string())
-                .unwrap_or_else(|_| "?".into());
-            check(true, "daemon", format!("running, pid {pid}"));
+            let v: serde_json::Value = serde_json::from_str(&l).unwrap_or_default();
+            let me = env!("CARGO_PKG_VERSION");
+            let theirs = v["version"].as_str().unwrap_or("0.1.8 or older");
+            let same = theirs == me;
+            check(
+                same,
+                "daemon",
+                format!(
+                    "running, pid {}, version {theirs}{}",
+                    v["pid"],
+                    if same {
+                        String::new()
+                    } else {
+                        format!(" but this is {me} (restart it, or `jankykvm service install`)")
+                    }
+                ),
+            );
         }
         Err(e) => check(
             false,
@@ -109,6 +122,21 @@ pub(crate) fn run(cfg_path: Option<std::path::PathBuf>) -> Res {
         for (what, p, present) in arts {
             check(present, what, p.display().to_string());
         }
+    }
+
+    if let Some(i) = crate::service::installed_version() {
+        let me = jankykvm_update::current();
+        let (ok, text) = match i {
+            Ok(v) if v == me => (true, v.to_string()),
+            Ok(v) => (
+                false,
+                format!(
+                    "{v}, but this is {me}. Login starts the installed one; `service install` with the version you want replaces it"
+                ),
+            ),
+            Err(e) => (false, e),
+        };
+        check(ok, "installed version", text);
     }
 
     if fails == 0 {

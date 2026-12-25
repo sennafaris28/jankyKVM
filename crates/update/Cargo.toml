@@ -1,0 +1,18 @@
+[package]
+name = "jankykvm-update"
+description = "Find, download and verify signed jankykvm releases"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+jankykvm-core = { path = "../core" }
+serde_json = "1"
+# Ed25519 + BLAKE2b in ~3.8k lines, no dependencies, no build script.
+# Pinned: this crate decides what we run. Re-read the diff before bumping.
+minisign-verify = "=0.3.2"
+
+[lints]
+workspace = true

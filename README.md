@@ -63,6 +63,13 @@ cargo build --release
 ./target/release/jankykvm service uninstall           # --purge also deletes config + state
 ```
 
+Update an installed copy (see "Updating"):
+
+```bash
+jankykvm update --check   # only look
+jankykvm update           # look, ask, then install
+```
+
 The binary needs no root and no udev rules: enumeration and hotplug only read device descriptors and never open the device.
 
 ## Layout (so far)
@@ -75,6 +82,7 @@ The binary needs no root and no udev rules: enumeration and hotplug only read de
 | `crates/daemon` | `jankykvm run`: event loop, level-triggered pipeline + safety gates (pure, unit-tested), logind (Linux) / WTS + power notifications (Windows) / CGSession + IOKit power (macOS) lock/sleep, IPC socket or named pipe, single-instance lock, `apply.log`. |
 | `crates/cli` | `jankykvm` binary (clap), incl. `doctor` and `service install/uninstall` (`service.rs`: pure per-OS planner + executor). Also `jankykvmd`: the daemon without a console window, for the Windows logon task. |
 | `crates/gui` | `jankykvm-gui` binary: Slint settings window + tray. `.slint` files in `ui/`, logic in `src/`. |
+| `crates/update` | `jankykvm update` and the GUI's update button: release list, download, minisign verification, unpacking. |
 | `crates/soak` | `jankykvm-soak` binary: drives the real `Daemon::run` loop with synthetic USB events, samples RSS/FD/threads, fails on growth. |
 
 `crates/display` has `MockDisplayBackend`, and `crates/usb` has `MockUsbWatcher` (with a blocking feed for paced soak events). 
@@ -665,6 +673,34 @@ Verified here (Linux, 17/12/2026):
 
 **Not run for real by me:** the install itself (it starts a daemon that switches displays on dongle events; your call), and anything on macOS/Windows.
 
+## Updating
+
+`jankykvm update`, the tray's "Check for updates…" and the button on the About tab do the same thing. **Nothing checks in the background**: GitHub is contacted only when you ask (owner decision, 26/12/2026).
+
+1. Read this repo's public release list and pick the newest version above the running one that has an archive for this platform **and** its `.minisig`.
+2. Download both into a private folder (`update/` in the state dir) with the system's own `curl`, HTTPS only.
+3. Verify the signature against the public key compiled into the running version. The signed comment must also name that exact archive, so an old or other-platform file can't be passed off as a new one. Nothing is unpacked or run before this passes.
+4. Unpack with the system's `tar`, check that the new version starts and reports the right number, and have it rehearse the install (`--dry-run`).
+5. The new version runs `service install --from-update`: it asks the tray to quit, replaces the installed copy, and restarts the daemon and tray. It keeps a `--no-gui` install and a custom `--config` (the latter only if the daemon is running) as they were. If a step fails, it starts whatever is installed again.
+
+From the GUI, the installer's output goes to `update.log` in the state dir. On Linux the updater needs `/usr/bin/curl`, which some desktop installs don't have.
+
+**What it protects against:** somebody who takes over the GitHub account or swaps release files can't get their build installed. **What it doesn't:** a leaked signing key, or signing a bad build yourself.
+
+**Installed vs. running version.** Login always starts the *installed* copy. Opening an `.exe` from a downloaded folder doesn't update it. `jankykvm doctor`, `jankykvm update` and the Status tab show a mismatch.
+
+### Releasing
+
+Once, on the owner's machine (Linux: `sudo apt install minisign`):
+
+```bash
+mkdir -p ~/.minisign && minisign -G -p crates/update/release-key.pub -s ~/.minisign/minisign.key
+```
+
+Pick a strong password, and keep an offline backup of the key file. Commit only `release-key.pub`. The release workflow refuses to build while it's the placeholder. If the key is lost or replaced, every PC needs one manual install to get the new public key.
+
+For each release: bump the version, tag, wait for the green build, then `scripts/sign-release.sh vX.Y.Z`. Until that has run, the updater reports the release as "not signed yet".
+
 ## Troubleshooting: screen went black
 
 ### Linux / GNOME (Wayland)
@@ -709,6 +745,7 @@ If the daemon caused it, stop it first: Ctrl+C in its terminal, or `pkill -x jan
 - EDID bytes come from the monitor (attacker-controlled). `core::edid` never indexes past the buffer and rejects non-printable descriptor text (falling back to the numeric form). The registry path built from `monitorDevicePath` only accepts `DISPLAY` paths with `[A-Za-z0-9&_-]` parts.
 - GUI single-instance channel: same directory/pipe protections as the daemon's, two payload-free commands (`show`, `quit`), so another local process of yours can at most pop the settings window open or close it.
 - Daemon IPC: a per-user 0700 directory in `$XDG_RUNTIME_DIR` (macOS: `$TMPDIR`, same ownership/mode checks) with a 0600 socket, three payload-free commands (`quit` only lets another process of yours stop the daemon, which it could already do by killing it), and capped requests (see "IPC, single instance"). Windows: a named pipe with a user-only protected DACL, first-instance squatting check, `SECURITY_IDENTIFICATION` clients and a server-SID check (see "Windows → Daemon on Windows").
+- Updates: only a release signed with the owner's offline minisign key is installed; GitHub is treated as untrusted (see "Updating"). `curl` and `tar` run by absolute path without a shell, and `~/.curlrc` is ignored.
 - State files (`apply.log`, `placements.toml`) are created 0600 in `~/.local/state/jankykvm`. They contain display keys and layouts, no USB serials.
 
 ## Dependencies
@@ -725,6 +762,7 @@ If the daemon caused it, stop it first: Ctrl+C in its terminal, or `pkill -x jan
 | `directories` 6 | Per-user config and state dirs on all three OSes (required by the spec); the CLI also uses it for the install dirs (already in the tree via `core`) |
 | `windows-sys` 0.61 (Windows only) | CCD display API, registry (EDID), WTS lock state, power notifications, named pipes, process metrics. It's the **same version nusb already pulls in on Windows**, so step 8 added **no new crate** (Cargo.lock: 581 before and after). Chosen over the `windows` crate the spec names: same Microsoft bindings, raw and lighter, and already in the tree. |
 | `libc` 0.2, `core-foundation-sys` 0.8, `io-kit-sys` 0.5 (macOS only, daemon) | `proc_pidinfo`/`getrusage` metrics; CFDictionary/CFRunLoop for the lock probe and power thread; IOKit notification-port types. **All three were already in the macOS tree** (via `directories` and nusb), so step 9 added **no new crate**: Cargo.lock gained only 3 dependency edges, no packages. CoreGraphics and the two IOKit power functions are hand-declared. |
+| `minisign-verify` =0.3.2 | Verifies release signatures for `jankykvm update`. MIT, by minisign's author, no dependencies, no build script, no `unsafe` found when reviewed (26/12/2026). Pinned exactly because it decides what gets installed. |
 | `windows` 0.62 (Windows only, display crate) | COM for the desktop-icon restore (`IShellWindows`, `IFolderView`), which `windows-sys` can't call cleanly. The **same version the GUI's Slint/winit tree already pulls in**, so Cargo.lock gained one dependency edge and **no new package** (v0.1.8). |
 | `slint` =1.19.1 + `slint-build` (GUI only) | The GUI toolkit required by the spec. Brings ~360 transitive crates (winit, AccessKit, FemtoVG, fontique/parley, ksni…), so the `jankykvm` CLI/daemon binary stays at ~110 and doesn't link any of it. |
 

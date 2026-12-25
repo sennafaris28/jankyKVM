@@ -464,6 +464,7 @@ impl Daemon<'_> {
         let lat = p.latency();
         let v = serde_json::json!({
             "ok": true,
+            "version": env!("CARGO_PKG_VERSION"),
             "pid": std::process::id(),
             "started_unix": self.started_unix,
             "backend": self.backend.name(),

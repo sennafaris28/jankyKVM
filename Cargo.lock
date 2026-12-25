@@ -2386,7 +2386,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jankykvm"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "clap",
  "dhat",
@@ -2394,13 +2394,14 @@ dependencies = [
  "jankykvm-core",
  "jankykvm-daemon",
  "jankykvm-display",
+ "jankykvm-update",
  "jankykvm-usb",
  "serde_json",
 ]
 
 [[package]]
 name = "jankykvm-core"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "directories",
  "serde",
@@ -2409,7 +2410,7 @@ dependencies = [
 
 [[package]]
 name = "jankykvm-daemon"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "core-foundation-sys",
  "io-kit-sys",
@@ -2425,7 +2426,7 @@ dependencies = [
 
 [[package]]
 name = "jankykvm-display"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "jankykvm-core",
  "windows",
@@ -2435,11 +2436,12 @@ dependencies = [
 
 [[package]]
 name = "jankykvm-gui"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "jankykvm-core",
  "jankykvm-daemon",
  "jankykvm-display",
+ "jankykvm-update",
  "jankykvm-usb",
  "serde_json",
  "slint",
@@ -2449,7 +2451,7 @@ dependencies = [
 
 [[package]]
 name = "jankykvm-soak"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "clap",
  "dhat",
@@ -2460,8 +2462,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "jankykvm-update"
+version = "0.1.9"
+dependencies = [
+ "jankykvm-core",
+ "minisign-verify",
+ "serde_json",
+]
+
+[[package]]
 name = "jankykvm-usb"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "futures-lite",
  "jankykvm-core",
@@ -2794,6 +2805,12 @@ name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
+
+[[package]]
+name = "minisign-verify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
 
 [[package]]
 name = "miniz_oxide"

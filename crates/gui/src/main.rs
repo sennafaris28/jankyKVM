@@ -25,6 +25,7 @@
 
 mod model;
 mod status;
+mod updater;
 mod worker;
 
 slint::include_modules!();
@@ -708,6 +709,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     });
 
+    ui.set_update_text(updater::IDLE.into());
+    ui.on_check_update(|| {
+        with_app(updater::check);
+    });
+    ui.on_install_update(|| {
+        with_app(updater::install);
+    });
+
     window.window().on_close_requested(|| {
         with_app(|a| {
             if a.tray_ok {
@@ -729,6 +738,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         with_app(|a| {
             a.ui().set_tab(3);
             a.show();
+        });
+    });
+    tray.on_check_update(|| {
+        with_app(|a| {
+            a.ui().set_tab(3);
+            a.show();
+            updater::check(a);
         });
     });
     tray.on_quit(|| {

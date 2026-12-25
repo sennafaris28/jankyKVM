@@ -40,9 +40,17 @@ pub fn summarize(line: Result<String, String>) -> Status {
             }
         };
     let up = v["started_unix"].as_u64().map(fmt_unix).unwrap_or_default();
+    let me = env!("CARGO_PKG_VERSION");
+    let version = match v["version"].as_str() {
+        Some(x) if x == me => format!("version {me}"),
+        x => format!(
+            "⚠ version {}, but this window is {me}: the daemon needs an update or a restart",
+            x.map_or("0.1.8 or older".into(), clean)
+        ),
+    };
     let mut s = Status {
         daemon: format!(
-            "running, pid {}, started {up}; state: {}; trigger {}",
+            "running, {version}; pid {}, started {up}; state: {}; trigger {}",
             v["pid"],
             clean(v["state"].as_str().unwrap_or("?")),
             if v["trigger_present"] == true {
@@ -138,5 +146,9 @@ mod tests {
         assert!(s.last_event.starts_with("trigger 3554:f58a connected"));
         assert_eq!(s.counters, "applies_ok 2");
         assert!(s.metrics.contains("6420 KiB"));
+        assert!(s.daemon.contains("0.1.8 or older"), "{}", s.daemon);
+        let d = |v: &str| summarize(Ok(format!(r#"{{"ok":true,"version":"{v}"}}"#))).daemon;
+        assert!(d("0.0.1").contains("⚠ version 0.0.1"));
+        assert!(!d(env!("CARGO_PKG_VERSION")).contains('⚠'));
     }
 }

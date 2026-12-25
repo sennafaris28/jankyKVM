@@ -42,7 +42,10 @@ pub(crate) fn stats(json: bool) -> Res {
         .as_u64()
         .map(|t| jankykvm_daemon::pipeline::unix_now().saturating_sub(t));
     println!(
-        "daemon pid {}, up {}",
+        "daemon {}, pid {}, up {}",
+        v["version"]
+            .as_str()
+            .map_or("0.1.8 or older".into(), |x| clean(x.to_owned())),
         v["pid"],
         up.map_or("?".into(), |s| format!(
             "{}h{:02}m{:02}s",

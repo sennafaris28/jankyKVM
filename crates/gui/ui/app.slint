@@ -59,6 +59,10 @@ export global Ui {
     in property <BannerKind> banner-kind;
     in-out property <int> tab;
     in property <string> version;
+    // Updates (About tab)
+    in property <string> update-text;
+    in property <string> update-to; // "" = nothing to install
+    in property <bool> update-busy;
 
     callback toggle-trigger(string, bool);
     callback show-all-changed(bool);
@@ -72,6 +76,8 @@ export global Ui {
     callback revert();
     callback save();
     callback discard();
+    callback check-update();
+    callback install-update();
 }
 
 // A coloured dot that is never the only signal: callers always pair it with text.
@@ -291,6 +297,23 @@ component AboutScreen inherits VerticalBox {
         text: "USB-triggered display switcher (\"poor man's KVM\"). Licensed MIT OR Apache-2.0.\nThis settings window edits the config file and asks the daemon to reload it; closing it never stops the daemon.";
         wrap: word-wrap;
     }
+    HorizontalLayout {
+        spacing: 12px;
+        alignment: start;
+        Button {
+            text: Ui.update-to != "" ? "Update to " + Ui.update-to : "Check for updates";
+            primary: Ui.update-to != "";
+            enabled: !Ui.update-busy && !Ui.busy && !Ui.confirming;
+            clicked => {
+                if (Ui.update-to != "") { Ui.install-update(); } else { Ui.check-update(); }
+            }
+        }
+    }
+    Text {
+        text: Ui.update-text;
+        wrap: word-wrap;
+        accessible-role: text;
+    }
     // Required by the Slint Royalty-free 2.0 license, §2(a).
     AboutSlint { max-height: 220px; }
 }
@@ -368,11 +391,13 @@ export component Tray inherits SystemTrayIcon {
     title: "jankyKVM";
     callback open-settings();
     callback about();
+    callback check-update();
     callback quit();
     clicked => { root.open-settings(); }
     Menu {
         MenuItem { title: "Open settings"; activated => { root.open-settings(); } }
         MenuItem { title: "About jankyKVM"; activated => { root.about(); } }
+        MenuItem { title: "Check for updates…"; activated => { root.check-update(); } }
         MenuItem { title: "Quit jankyKVM (stops switching)"; activated => { root.quit(); } }
     }
 }

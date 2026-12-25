@@ -90,8 +90,11 @@ pub enum Step {
         may_fail: bool,
     },
     /// Ask a running `jankykvm-gui` to exit over its own channel (GUI only,
-    /// not the daemon), so the new tray can start. Failure is not fatal.
-    QuitTray,
+    /// not the daemon), so the new tray can start. Failure is fatal only if
+    /// `required` (updates).
+    QuitTray {
+        required: bool,
+    },
     /// Start a program we just installed, detached (own process group, no
     /// stdio), and don't wait for it. Failure is not fatal.
     Spawn {
@@ -112,7 +115,7 @@ impl fmt::Display for Step {
             }
             Step::Remove(p) => write!(f, "remove {}", p.display()),
             Step::RemoveDir(p) => write!(f, "remove dir {} (recursive)", p.display()),
-            Step::QuitTray => f.write_str("ask a running jankykvm-gui to quit (GUI only)"),
+            Step::QuitTray { .. } => f.write_str("ask a running jankykvm-gui to quit (GUI only)"),
             Step::Spawn { exe, args } => {
                 write!(f, "start {}", exe.display())?;
                 for a in args {
@@ -441,7 +444,10 @@ fn copy(env: &Env, from: &Path, base: &str) -> (Step, PathBuf) {
 }
 
 /// Steps for `service install`. `gui`: also autostart the tray icon.
-pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
+/// `from_update`: we may be a child of the running tray, so never kill it
+/// through the task scheduler (that can take us down with it, halfway); it
+/// quits when asked, or the update stops there.
+pub fn plan_install(env: &Env, gui: bool, from_update: bool) -> Result<Vec<Step>, String> {
     let cfg = config_args(env)?;
     let gui_src = if gui {
         Some(env.gui.clone().ok_or(
@@ -453,7 +459,9 @@ pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
     let mut steps = vec![Step::Mkdir(env.bin_dir.clone())];
     if gui {
         // An older tray would otherwise keep running (single instance).
-        steps.push(Step::QuitTray);
+        steps.push(Step::QuitTray {
+            required: from_update,
+        });
     }
     match env.os {
         Os::Linux => {
@@ -563,7 +571,7 @@ pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
                 "jankykvmd.exe isn't built next to this binary (cargo build --release builds it)",
             )?;
             steps.push(run(&st, &["/End", "/TN", WIN_DAEMON], true));
-            if gui {
+            if gui && !from_update {
                 steps.push(run(&st, &["/End", "/TN", WIN_GUI], true));
             }
             let (s, _) = copy(env, &env.exe, "jankykvm");
@@ -621,9 +629,46 @@ pub fn plan_install(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
     Ok(steps)
 }
 
+/// After a failed update: start whatever is installed now (old or new), so a
+/// failure doesn't leave the PC without a daemon or tray until next login.
+/// All of these do nothing if it's already running.
+fn plan_recover(env: &Env, gui: bool) -> Result<Vec<Step>, String> {
+    let mut steps = vec![];
+    match env.os {
+        Os::Linux => {
+            let sc = tool(env, "systemctl")?;
+            steps.push(run(&sc, &["--user", "start", UNIT], true));
+            if gui {
+                let mut args = config_args(env)?;
+                args.push("--hidden".into());
+                steps.push(Step::Spawn {
+                    exe: env.bin_dir.join("jankykvm-gui"),
+                    args,
+                });
+            }
+        }
+        Os::Mac => {
+            let lc = tool(env, "launchctl")?;
+            let domain = format!("gui/{}", env.uid.ok_or("unknown uid")?);
+            let agents = env.home.join("Library").join("LaunchAgents");
+            for label in [MAC_DAEMON].into_iter().chain(gui.then_some(MAC_GUI)) {
+                let plist = agents.join(format!("{label}.plist")).display().to_string();
+                steps.push(run(&lc, &["bootstrap", &domain, &plist], true));
+            }
+        }
+        Os::Windows => {
+            let st = tool(env, "schtasks")?;
+            for name in [WIN_DAEMON].into_iter().chain(gui.then_some(WIN_GUI)) {
+                steps.push(run(&st, &["/Run", "/TN", name], true));
+            }
+        }
+    }
+    Ok(steps)
+}
+
 /// Steps for `service uninstall`. `purge`: also delete config and state.
 pub fn plan_uninstall(env: &Env, purge: bool) -> Result<Vec<Step>, String> {
-    let mut steps = vec![Step::QuitTray];
+    let mut steps = vec![Step::QuitTray { required: false }];
     let bins: &[&str] = match env.os {
         Os::Windows => &["jankykvm", "jankykvmd", "jankykvm-gui"],
         _ => &["jankykvm", "jankykvm-gui"],
@@ -752,28 +797,6 @@ impl Env {
     }
 }
 
-/// System tools must be absolute, present, and not replaceable by others
-/// (Unix: owned by root, not group/world-writable).
-fn check_tool(p: &Path) -> Result<(), String> {
-    if !p.is_absolute() {
-        return Err(format!("{}: not absolute", p.display()));
-    }
-    let m = std::fs::metadata(p).map_err(|e| format!("{}: {e}", p.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if m.uid() != 0 || m.mode() & 0o022 != 0 {
-            return Err(format!(
-                "{}: refusing to run (not root-owned, or writable by group/others)",
-                p.display()
-            ));
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = m;
-    Ok(())
-}
-
 /// The install dir must be ours and nobody else may be able to write into
 /// it. Unix: refuse if it's owned by someone else, or if it's group/other-
 /// writable *and reachable*: a group-writable dir (Ubuntu's umask 002 makes
@@ -882,7 +905,7 @@ fn spawn_detached(exe: &Path, args: &[String]) -> Result<(), String> {
 fn execute(step: &Step) -> Result<(), String> {
     match step {
         Step::Mkdir(p) => std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display())),
-        Step::QuitTray => jankykvm_daemon::ipc::gui_instance::ask_quit().map(|_| ()),
+        Step::QuitTray { .. } => jankykvm_daemon::ipc::gui_instance::ask_quit().map(|_| ()),
         Step::Spawn { exe, args } => spawn_detached(exe, args),
         Step::CopyExe { from, to } => copy_exe(from, to),
         Step::Write { path, contents } => jankykvm_core::config::write_atomic(path, contents)
@@ -895,7 +918,7 @@ fn execute(step: &Step) -> Result<(), String> {
         },
         Step::RemoveDir(p) => remove_dir_guarded(p),
         Step::Run { exe, args, .. } => {
-            check_tool(exe)?;
+            jankykvm_update::check_tool(exe)?;
             let out = std::process::Command::new(exe)
                 .args(args)
                 .stdin(std::process::Stdio::null())
@@ -933,7 +956,9 @@ fn perform(steps: &[Step], dry_run: bool, uninstall: bool) -> Res {
             Err(e) => {
                 let may_fail = matches!(
                     s,
-                    Step::Run { may_fail: true, .. } | Step::QuitTray | Step::Spawn { .. }
+                    Step::Run { may_fail: true, .. }
+                        | Step::QuitTray { required: false }
+                        | Step::Spawn { .. }
                 );
                 // Uninstall keeps going so one stuck file doesn't leave the
                 // service half-removed; install stops at the first error.
@@ -948,9 +973,60 @@ fn perform(steps: &[Step], dry_run: bool, uninstall: bool) -> Res {
     Ok(())
 }
 
-pub(crate) fn install(config: Option<PathBuf>, dry_run: bool, no_gui: bool) -> Res {
+/// Version of the installed copy (what autostart runs), by asking it.
+/// `None`: not installed.
+pub(crate) fn installed_version() -> Option<Result<jankykvm_update::Version, String>> {
+    let env = Env::discover(None).ok()?;
+    let exe = env.bin_dir.join(exe_name(env.os, "jankykvm"));
+    if !exe.is_file() {
+        return None;
+    }
+    if std::fs::canonicalize(&exe).is_ok_and(|p| p == env.exe) {
+        return Some(Ok(jankykvm_update::current()));
+    }
+    let out = std::process::Command::new(&exe)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .output();
+    Some(
+        out.ok()
+            .and_then(|o| {
+                jankykvm_update::parse_version_output(&String::from_utf8_lossy(&o.stdout))
+            })
+            .ok_or_else(|| format!("unknown ({} didn't answer --version)", exe.display())),
+    )
+}
+
+/// The config path the running daemon was started with, if it isn't the
+/// default one: an update must not silently drop a `--config`.
+fn running_custom_config() -> Option<PathBuf> {
+    let v: serde_json::Value =
+        serde_json::from_str(&jankykvm_daemon::ipc::request("stats").ok()?).ok()?;
+    let p = PathBuf::from(v["config"].as_str()?);
+    (p.is_absolute() && Some(&p) != jankykvm_core::config::default_path().as_ref()).then_some(p)
+}
+
+pub(crate) fn install(
+    config: Option<PathBuf>,
+    dry_run: bool,
+    no_gui: bool,
+    from_update: bool,
+) -> Res {
+    let config = config.or_else(|| from_update.then(running_custom_config).flatten());
     let env = Env::discover(config)?;
     check_bin_dir(&env.bin_dir)?;
+    let mut gui = !no_gui;
+    if from_update {
+        let has = |b: &str| env.bin_dir.join(exe_name(env.os, b)).is_file();
+        if !has("jankykvm") {
+            return Err(format!(
+                "jankyKVM isn't installed in {}, so there's nothing to update; run `jankykvm service install` first",
+                env.bin_dir.display()
+            )
+            .into());
+        }
+        gui = has("jankykvm-gui"); // installed with --no-gui: keep it that way
+    }
     if let Some(p) = env
         .config
         .clone()
@@ -971,7 +1047,7 @@ pub(crate) fn install(config: Option<PathBuf>, dry_run: bool, no_gui: bool) -> R
             "note: a daemon is already running (pid {pid}). If it's a `jankykvm run` in a terminal, stop it (Ctrl+C) so the service can take over; the service restart replaces a service-run one."
         );
     }
-    let steps = plan_install(&env, !no_gui)?;
+    let steps = plan_install(&env, gui, from_update)?;
     println!(
         "{} the per-user service:",
         if dry_run {
@@ -980,7 +1056,13 @@ pub(crate) fn install(config: Option<PathBuf>, dry_run: bool, no_gui: bool) -> R
             "Installing"
         }
     );
-    perform(&steps, dry_run, false)?;
+    if let Err(e) = perform(&steps, dry_run, false) {
+        if from_update && !dry_run {
+            println!("update failed; starting what's installed again:");
+            let _ = perform(&plan_recover(&env, gui)?, false, true);
+        }
+        return Err(e);
+    }
     if dry_run {
         println!("(dry run: nothing changed)");
     } else {
@@ -1116,7 +1198,7 @@ mod tests {
         ignore = "simulates Linux/macOS paths; Path::join uses `\\` on a Windows host"
     )]
     fn linux_install_reloads_then_restarts() {
-        let s = plan_install(&env(Os::Linux), true).unwrap();
+        let s = plan_install(&env(Os::Linux), true, false).unwrap();
         assert_eq!(
             runs(&s),
             [
@@ -1149,7 +1231,7 @@ mod tests {
         assert_eq!(written(&s, ICON_FILE).as_bytes(), ICON_SVG);
         // Old tray asked to quit first; new one started last, detached,
         // hidden, from the installed copy (after the service restart).
-        assert_eq!(s[1], Step::QuitTray);
+        assert_eq!(s[1], Step::QuitTray { required: false });
         assert_eq!(
             s.last(),
             Some(&Step::Spawn {
@@ -1178,19 +1260,23 @@ mod tests {
         ignore = "simulates Linux/macOS paths; Path::join uses `\\` on a Windows host"
     )]
     fn no_gui_skips_the_tray() {
-        let s = plan_install(&env(Os::Linux), false).unwrap();
+        let s = plan_install(&env(Os::Linux), false, false).unwrap();
         assert!(
             !s.iter()
                 .any(|x| matches!(x, Step::Write { path, .. } if path.ends_with(DESKTOP) || path.ends_with(LAUNCHER) || path.ends_with(ICON_FILE)))
         );
         assert!(
             !s.iter()
-                .any(|x| matches!(x, Step::QuitTray | Step::Spawn { .. }))
+                .any(|x| matches!(x, Step::QuitTray { .. } | Step::Spawn { .. }))
         );
         let mut e = env(Os::Linux);
         e.gui = None;
-        assert!(plan_install(&e, true).unwrap_err().contains("--no-gui"));
-        assert!(plan_install(&e, false).is_ok());
+        assert!(
+            plan_install(&e, true, false)
+                .unwrap_err()
+                .contains("--no-gui")
+        );
+        assert!(plan_install(&e, false, false).is_ok());
     }
 
     #[test]
@@ -1201,7 +1287,7 @@ mod tests {
     fn config_path_is_passed_through_and_quoted() {
         let mut e = env(Os::Linux);
         e.config = Some("/home/u/my cfg/jankykvm.toml".into());
-        let s = plan_install(&e, true).unwrap();
+        let s = plan_install(&e, true, false).unwrap();
         assert!(written(&s, UNIT).contains("run --config \"/home/u/my cfg/jankykvm.toml\"\n"));
         assert!(
             written(&s, DESKTOP).contains("--config \"/home/u/my cfg/jankykvm.toml\" --hidden")
@@ -1219,7 +1305,7 @@ mod tests {
         ] {
             let mut e = env(Os::Linux);
             e.config = Some(bad.into());
-            assert!(plan_install(&e, false).is_err(), "{bad:?}");
+            assert!(plan_install(&e, false, false).is_err(), "{bad:?}");
         }
     }
 
@@ -1229,7 +1315,7 @@ mod tests {
         ignore = "simulates Linux/macOS paths; Path::join uses `\\` on a Windows host"
     )]
     fn mac_plists_and_bootstrap() {
-        let s = plan_install(&env(Os::Mac), true).unwrap();
+        let s = plan_install(&env(Os::Mac), true, false).unwrap();
         let r = runs(&s);
         assert_eq!(r[0], "bootout gui/501/jankykvm.daemon");
         assert!(
@@ -1255,7 +1341,7 @@ mod tests {
 
     #[test]
     fn windows_tasks() {
-        let s = plan_install(&env(Os::Windows), true).unwrap();
+        let s = plan_install(&env(Os::Windows), true, false).unwrap();
         let r = runs(&s);
         assert!(
             r.iter()
@@ -1290,7 +1376,37 @@ mod tests {
         );
         let mut e = env(Os::Windows);
         e.daemon = None;
-        assert!(plan_install(&e, false).unwrap_err().contains("jankykvmd"));
+        assert!(
+            plan_install(&e, false, false)
+                .unwrap_err()
+                .contains("jankykvmd")
+        );
+    }
+
+    /// The updater can be a child of the tray task, so ending that task
+    /// could kill the update halfway.
+    #[test]
+    fn windows_update_never_ends_the_tray_task() {
+        let e = env(Os::Windows);
+        let end = "/End /TN jankykvm-gui".to_owned();
+        assert!(runs(&plan_install(&e, true, false).unwrap()).contains(&end));
+        let s = plan_install(&e, true, true).unwrap();
+        assert!(!runs(&s).contains(&end));
+        assert!(runs(&s).contains(&"/End /TN jankykvm-daemon".to_owned()));
+        let quit = s
+            .iter()
+            .position(|x| *x == Step::QuitTray { required: true })
+            .unwrap();
+        let copy = s
+            .iter()
+            .position(|x| matches!(x, Step::CopyExe { .. }))
+            .unwrap();
+        assert!(quit < copy, "nothing is replaced if the tray won't quit");
+        assert_eq!(
+            runs(&plan_recover(&e, true).unwrap()),
+            ["/Run /TN jankykvm-daemon", "/Run /TN jankykvm-gui"]
+        );
+        assert_eq!(runs(&plan_recover(&e, false).unwrap()).len(), 1);
     }
 
     #[test]
@@ -1304,9 +1420,9 @@ mod tests {
         };
         for &os in oses {
             let e = env(os);
-            let ins = plan_install(&e, true).unwrap();
+            let ins = plan_install(&e, true, false).unwrap();
             let un = plan_uninstall(&e, false).unwrap();
-            assert_eq!(un[0], Step::QuitTray, "{os:?}");
+            assert_eq!(un[0], Step::QuitTray { required: false }, "{os:?}");
             let removed: Vec<&PathBuf> = un
                 .iter()
                 .filter_map(|s| match s {
