@@ -403,6 +403,12 @@ impl Pipeline {
         }
     }
 
+    /// Is `present` (from an `Act` not yet [`finished`](Self::finished)) news,
+    /// i.e. was the trigger itself plugged in or out?
+    pub fn presence_changed(&self, present: bool) -> bool {
+        present != self.last_presence
+    }
+
     /// Record the result of an `Act`.
     pub fn finished(
         &mut self,
@@ -539,6 +545,7 @@ mod tests {
             panic!()
         };
         assert_eq!((event, present, since), (Event::Connect, true, t0));
+        assert!(p.presence_changed(present));
         p.finished(ms(t0, 2350), event, present, since, &Outcome::Applied);
         assert_eq!(p.poll(ms(t0, 2400), &NeverLocked), Step::Idle);
         assert_eq!(p.latency(), Some((2350, 2350, 2350)));
@@ -638,6 +645,7 @@ mod tests {
         assert_eq!((event, present), (Event::Disconnect, false));
         assert_eq!(p.counters.monitor_hotplugs, 1);
         assert_eq!(p.counters.collapsed, 0);
+        assert!(!p.presence_changed(present), "a monitor, not the dongle");
         p.finished(t, event, present, t0, &Outcome::Noop);
         assert_eq!(p.poll(t, &NeverLocked), Step::Idle);
     }

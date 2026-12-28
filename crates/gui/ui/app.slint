@@ -1,7 +1,7 @@
 // jankyKVM settings UI. Presentation only: every decision (validation, display
 // matching, config writes, applying) happens in Rust via the `Ui` callbacks.
 
-import { Button, CheckBox, ComboBox, LineEdit, ListView, Switch, TabWidget,
+import { Button, CheckBox, ComboBox, LineEdit, ListView, Slider, Switch, TabWidget,
          AboutSlint, ScrollView, HorizontalBox, VerticalBox, Palette } from "std-widgets.slint";
 
 export struct DeviceRow {
@@ -13,6 +13,12 @@ export struct DeviceRow {
     connected: bool,
     trigger: bool,
     highlight: bool,
+}
+
+export struct SoundRow {
+    title: string,
+    choice: int,
+    path: string,
 }
 
 export struct MonitorRow {
@@ -47,6 +53,18 @@ export global Ui {
     in property <bool> busy;
     in property <bool> confirming;
     in property <int> revert-in;
+    // Sound screen
+    in property <[SoundRow]> sounds; // connect, disconnect
+    in-out property <bool> sound-on;
+    in-out property <float> sound-volume;
+    in property <bool> sound-busy;
+    in property <string> sound-note;
+    in property <bool> can-browse;
+    callback sound-edited(); // on/off or volume
+    callback sound-choice(int, int);
+    callback sound-path(int, string);
+    callback sound-browse(int);
+    callback sound-play(int);
     // Status screen
     in property <string> daemon;
     in property <string> backend;
@@ -70,6 +88,12 @@ export global Ui {
     callback nickname-edited(int, string);
     callback action-changed(int, bool, int);
     callback identify-monitor(int);
+    callback remove-monitor(int);
+    callback run-daemon();
+    // True until the first answer, so the button doesn't flash at startup.
+    in property <bool> daemon-running: true;
+    in-out property <bool> daemon-starting;
+    in property <string> daemon-note;
     callback refresh-displays();
     callback test(bool);
     callback keep();
@@ -166,9 +190,55 @@ component TriggerScreen inherits VerticalBox {
     }
 }
 
+// The style's Button has no "destructive" look, so this is our own.
+component DangerButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: self.text;
+    accessible-enabled: self.enabled;
+    accessible-action-default => { if (self.enabled) { self.clicked(); } }
+    forward-focus: fs;
+    min-height: 32px;
+    border-radius: 4px;
+    background: !self.enabled ? #c4314b80 : ta.pressed ? #8f2036 : ta.has-hover ? #a82840 : #c4314b;
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == Key.Space) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Text {
+        text: root.text;
+        color: white;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if fs.has-focus: Rectangle {
+        x: -2px;
+        y: -2px;
+        width: parent.width + 4px;
+        height: parent.height + 4px;
+        border-width: 2px;
+        border-radius: 6px;
+        border-color: Palette.foreground;
+    }
+}
+
 component MonitorsScreen inherits VerticalBox {
     Text {
-        text: "One row per physical monitor. Configured monitors that aren't connected stay here, greyed out.";
+        text: "One row per physical monitor. Configured monitors that aren't connected stay here, greyed out, until you remove them.";
         wrap: word-wrap;
     }
     HorizontalBox {
@@ -183,12 +253,14 @@ component MonitorsScreen inherits VerticalBox {
         vertical-stretch: 1;
         for m[i] in Ui.monitors: Rectangle {
             height: col.preferred-height;
-            opacity: m.connected ? 1.0 : 0.6;
+            // Greyed out per widget, so Remove stays at full strength.
+            property <float> dim: m.connected ? 1.0 : 0.6;
             col := VerticalBox {
                 HorizontalBox {
                     padding: 0px;
                     LineEdit {
                         width: 150px;
+                        opacity: dim;
                         text: m.nickname;
                         placeholder-text: "nickname";
                         accessible-label: "Nickname for " + m.model;
@@ -197,6 +269,7 @@ component MonitorsScreen inherits VerticalBox {
                     VerticalLayout {
                         horizontal-stretch: 1;
                         alignment: center;
+                        opacity: dim;
                         Text { text: m.model; font-weight: 600; overflow: elide; }
                         Text {
                             text: m.connector + "  ·  " + m.mode + "  ·  " + m.state;
@@ -208,6 +281,7 @@ component MonitorsScreen inherits VerticalBox {
                     ComboBox {
                         width: 210px;
                         model: m.options;
+                        opacity: dim;
                         current-index: m.on-connect;
                         accessible-label: "On connect action for " + m.model;
                         selected => { Ui.action-changed(i, true, self.current-index); }
@@ -215,15 +289,24 @@ component MonitorsScreen inherits VerticalBox {
                     ComboBox {
                         width: 210px;
                         model: m.options;
+                        opacity: dim;
                         current-index: m.on-disconnect;
                         accessible-label: "On disconnect action for " + m.model;
                         selected => { Ui.action-changed(i, false, self.current-index); }
                     }
-                    Button {
+                    if m.connected: Button {
                         width: 90px;
                         text: "Identify";
+                        accessible-label: "Identify " + m.model;
                         enabled: m.can-identify && !Ui.busy;
                         clicked => { Ui.identify-monitor(i); }
+                    }
+                    if !m.connected: DangerButton {
+                        width: 90px;
+                        text: "Remove";
+                        accessible-label: "Remove " + m.model;
+                        enabled: !Ui.busy;
+                        clicked => { Ui.remove-monitor(i); }
                     }
                 }
                 if m.error != "": Text {
@@ -283,6 +366,21 @@ component StatusScreen inherits VerticalBox {
         Text { text: line.k; width: 130px; font-weight: 600; }
         Text { text: line.v; wrap: word-wrap; horizontal-stretch: 1; }
     }
+    if !Ui.daemon-running: HorizontalLayout {
+        spacing: 12px;
+        alignment: start;
+        Button {
+            text: Ui.daemon-starting ? "Starting…" : "Run daemon";
+            primary: true;
+            enabled: !Ui.daemon-starting;
+            clicked => { Ui.run-daemon(); }
+        }
+    }
+    if Ui.daemon-note != "": Text {
+        text: Ui.daemon-note;
+        wrap: word-wrap;
+        color: #c4314b;
+    }
     Text {
         text: "Refreshed every 3 s from `jankykvm stats` while this window is open.";
         color: Palette.foreground.transparentize(0.4);
@@ -318,6 +416,72 @@ component AboutScreen inherits VerticalBox {
     AboutSlint { max-height: 220px; }
 }
 
+component SoundScreen inherits VerticalBox {
+    alignment: start;
+    spacing: 12px;
+    CheckBox {
+        text: "Play a sound when the trigger device is plugged in or out";
+        checked <=> Ui.sound-on;
+        toggled => { Ui.sound-edited(); }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        Text { text: "Volume"; width: 130px; font-weight: 600; vertical-alignment: center; }
+        Slider {
+            width: 260px;
+            minimum: 0;
+            maximum: 100;
+            step: 5;
+            value <=> Ui.sound-volume;
+            enabled: Ui.sound-on;
+            accessible-label: "Sound volume";
+            changed(v) => { Ui.sound-edited(); }
+        }
+        Text { text: Math.round(Ui.sound-volume) + " %"; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    for s[i] in Ui.sounds: HorizontalLayout {
+        spacing: 12px;
+        opacity: Ui.sound-on ? 1.0 : 0.6;
+        Text { text: s.title; width: 130px; font-weight: 600; vertical-alignment: center; }
+        ComboBox {
+            width: 180px;
+            model: ["Chime", "Blip", "Pop", "No sound", "My own file…"];
+            current-index: s.choice;
+            enabled: Ui.sound-on;
+            accessible-label: "Sound for " + s.title;
+            selected => { Ui.sound-choice(i, self.current-index); }
+        }
+        if s.choice == 4: LineEdit {
+            horizontal-stretch: 1;
+            text: s.path;
+            placeholder-text: "path to a .wav file";
+            enabled: Ui.sound-on;
+            accessible-label: "Sound file for " + s.title;
+            edited(t) => { Ui.sound-path(i, t); }
+        }
+        if s.choice == 4 && Ui.can-browse: Button {
+            text: "Browse…";
+            enabled: Ui.sound-on && !Ui.sound-busy;
+            clicked => { Ui.sound-browse(i); }
+        }
+        Button {
+            text: "Play";
+            enabled: s.choice != 3 && !Ui.sound-busy;
+            accessible-label: "Play the sound for " + s.title;
+            clicked => { Ui.sound-play(i); }
+        }
+        if s.choice != 4: Rectangle { horizontal-stretch: 1; }
+    }
+    if Ui.sound-note != "": Text { text: Ui.sound-note; wrap: word-wrap; color: #c4314b; }
+    Text {
+        text: "Your own sound must be a .wav; up to 10 seconds are played. Play uses the settings shown here, also before you save them.";
+        wrap: word-wrap;
+        color: Palette.foreground.transparentize(0.4);
+        font-size: 0.85rem;
+    }
+}
+
 export component AppWindow inherits Window {
     title: "jankyKVM settings";
     icon: @image-url("icon.svg");
@@ -333,6 +497,7 @@ export component AppWindow inherits Window {
             current-index <=> Ui.tab;
             Tab { title: "Trigger device"; TriggerScreen { } }
             Tab { title: "Monitors"; MonitorsScreen { } }
+            Tab { title: "Sound"; SoundScreen { } }
             Tab { title: "Status"; StatusScreen { } }
             Tab { title: "About"; AboutScreen { } }
         }

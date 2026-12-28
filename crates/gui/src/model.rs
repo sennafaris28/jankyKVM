@@ -4,6 +4,7 @@
 
 use jankykvm_core::config::{Action, Config, ConfigIssue, DisplayRule, Event, MatchRule};
 use jankykvm_core::display::Display;
+use jankykvm_core::sound::Choice;
 use jankykvm_core::usb::{UsbDevice, parse_hex_id, sanitize_for_terminal};
 use std::collections::HashMap;
 
@@ -224,6 +225,39 @@ pub fn set_action(cfg: &mut Config, row: &MonRow, ev: Event, index: i32) {
         Event::Connect => r.on_connect = action,
         Event::Disconnect => r.on_disconnect = action,
     }
+}
+
+/// Forget a monitor's settings. Only for unplugged ones: a connected monitor's
+/// row would come straight back. Other rows that mirror it keep that setting
+/// (shown as "not known"). Returns whether anything was removed.
+pub fn remove_monitor(cfg: &mut Config, row: &MonRow) -> bool {
+    let before = cfg.displays.len();
+    if !row.connected {
+        cfg.displays.retain(|r| r.key != row.key);
+    }
+    cfg.displays.len() != before
+}
+
+/// `SoundScreen`'s dropdown, in order; 4 is "my own file".
+pub fn sound_index(c: &Choice) -> i32 {
+    match c {
+        Choice::Chime => 0,
+        Choice::Blip => 1,
+        Choice::Pop => 2,
+        Choice::None => 3,
+        Choice::File(_) => 4,
+    }
+}
+
+pub fn sound_choice(index: i32) -> Option<Choice> {
+    Some(match index {
+        0 => Choice::Chime,
+        1 => Choice::Blip,
+        2 => Choice::Pop,
+        3 => Choice::None,
+        4 => Choice::File(String::new()),
+        _ => return None,
+    })
 }
 
 /// Stored as typed (no trimming), so the text field isn't rewritten under the
@@ -452,6 +486,41 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(!rows[1].connected && !rows[1].can_identify);
         assert_eq!((rows[1].nickname.as_str(), rows[1].on_connect), ("Old", 1));
+    }
+
+    #[test]
+    fn sound_dropdown_roundtrips() {
+        for i in 0..5 {
+            assert_eq!(sound_index(&sound_choice(i).unwrap()), i);
+        }
+        assert_eq!(sound_choice(5), None);
+        // "My own file" without a file can't be saved yet.
+        let mut c = cfg("");
+        *c.sound.choice_mut(Event::Connect) = sound_choice(4).unwrap();
+        let (global, _) = validate(&c, &[]);
+        assert!(
+            global.iter().any(|m| m.contains("choose a .wav")),
+            "{global:?}"
+        );
+        *c.sound.choice_mut(Event::Connect) = Choice::File("C:\\x.wav".into());
+        assert!(validate(&c, &[]).0.is_empty());
+        let back = Config::from_toml(&c.to_toml().unwrap()).unwrap();
+        assert_eq!(back.sound, c.sound);
+        // Untouched settings stay out of the file (older versions refuse it).
+        assert!(!cfg("").to_toml().unwrap().contains("[sound]"));
+    }
+
+    #[test]
+    fn only_unplugged_monitors_can_be_removed() {
+        let mut c = cfg(
+            "[[displays]]\nkey = \"connector:a\"\non_connect = \"enable\"\n[[displays]]\nkey = \"connector:old\"\non_connect = \"enable\"\n",
+        );
+        let ds = [disp("connector:a", "DP-1", true, true)];
+        let rows = monitor_rows(&c, &ds);
+        assert!(!remove_monitor(&mut c, &rows[0]), "connected: refused");
+        assert!(remove_monitor(&mut c, &rows[1]));
+        let rows = monitor_rows(&c, &ds);
+        assert_eq!((rows.len(), rows[0].key.as_str()), (1, "connector:a"));
     }
 
     #[test]

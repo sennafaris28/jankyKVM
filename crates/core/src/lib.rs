@@ -10,4 +10,5 @@ pub mod edid;
 pub mod icons;
 pub mod placement;
 pub mod profile;
+pub mod sound;
 pub mod usb;

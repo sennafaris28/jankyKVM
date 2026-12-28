@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GetLastError,
-    HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0,
+    HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -232,7 +232,7 @@ pub fn serve_lines(
     };
     let wname = wide(&name);
     // SAFETY: `wname` is NUL-terminated and `sa`/`sd` are alive for the call.
-    let h = unsafe {
+    let create = || unsafe {
         CreateNamedPipeW(
             wname.as_ptr(),
             PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
@@ -244,6 +244,15 @@ pub fn serve_lines(
             &sa,
         )
     };
+    // The caller holds the single-instance lock, so a taken name is normally
+    // the previous instance: it lets go of the lock a moment before its pipe
+    // (seen live 28/12/2026). Give it that moment; a squatter still fails.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut h = create();
+    while h == INVALID_HANDLE_VALUE && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        h = create();
+    }
     let created = Handle::new(h).map_err(|_| {
         last_error(&format!(
             "creating {name} (already taken by another process? another instance, or a squatter)"

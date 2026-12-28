@@ -8,6 +8,31 @@ pub(crate) fn run(cfg_path: Option<std::path::PathBuf>) -> Res {
     Ok(())
 }
 
+/// `jankykvm run --background`: the daemon with no terminal (the Windows logon
+/// task, the settings window's "Run daemon"). Logs to `<state dir>/daemon.log`.
+pub(crate) fn run_background(cfg_path: Option<std::path::PathBuf>) -> Res {
+    use std::io::Write;
+    jankykvm_daemon::close_own_console();
+    let log = log_path().ok_or("no state dir")?;
+    jankykvm_daemon::log_to_file(&log)?;
+    let note = move |s: String| {
+        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&log) {
+            let _ = writeln!(f, "{} jankykvm: {s}", jankykvm_daemon::pipeline::unix_now());
+        }
+    };
+    // Panics and errors would otherwise vanish with no console.
+    let n = note.clone();
+    std::panic::set_hook(Box::new(move |info| n(format!("PANIC: {info}"))));
+    // One that's just been stopped may still be on its way out.
+    let dir = jankykvm_daemon::ipc::runtime_dir()?;
+    jankykvm_daemon::ipc::wait_for_no_daemon(&dir, std::time::Duration::from_secs(10));
+    run(cfg_path).inspect_err(|e| note(format!("exiting: {e}")))
+}
+
+pub(crate) fn log_path() -> Option<std::path::PathBuf> {
+    jankykvm_core::config::state_dir().map(|d| d.join("daemon.log"))
+}
+
 #[cfg(any(unix, windows))]
 fn ask(cmd: &str) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let line = jankykvm_daemon::ipc::request(cmd)?;

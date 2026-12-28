@@ -1,4 +1,5 @@
-//! `jankykvm-gui`: settings window + tray icon.
+//! `jankykvm gui`: settings window + tray icon. A library: the `jankykvm`
+//! binary is the only executable, and runs this in a process of its own.
 //!
 //! Process model (spec): a separate process from the daemon. It edits the
 //! config file, writes it atomically, and asks the daemon to `reload` over the
@@ -19,9 +20,7 @@
 //! `--hidden` (used by the login autostart) starts in the tray without
 //! opening the window. It waits up to 60 s for a tray host (the shell's
 //! extension may register after autostart runs); with none it exits, since
-//! a hidden window would be unreachable. On Windows it's a GUI-subsystem binary, so no
-//! console window opens next to it.
-#![cfg_attr(windows, windows_subsystem = "windows")]
+//! a hidden window would be unreachable.
 
 mod model;
 mod status;
@@ -32,6 +31,7 @@ slint::include_modules!();
 
 use jankykvm_core::config::{Config, Event, Safety, Trigger, Watchdog};
 use jankykvm_core::display::Display;
+use jankykvm_core::sound::Choice;
 use jankykvm_core::usb::{UsbDevice, UsbEvent};
 use model::{DevRow, MonRow, Op};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -48,6 +48,16 @@ const IDENTIFY_FOR: Duration = Duration::from_secs(2);
 /// `--hidden` at login: how long to wait for the tray host to appear.
 const TRAY_WAIT: Duration = Duration::from_secs(60);
 
+/// Index of the About tab in `AppWindow`.
+const ABOUT_TAB: i32 = 4;
+/// The Sound tab's rows, in order.
+const SOUND_EVENTS: [Event; 2] = [Event::Connect, Event::Disconnect];
+
+/// Starts the daemon for this config file and returns once it answers, or
+/// says why it didn't. Provided by the binary, which knows about the
+/// installed service.
+pub type StartDaemon = fn(&std::path::Path) -> Result<(), String>;
+
 struct App {
     window: AppWindow,
     cfg_path: PathBuf,
@@ -61,6 +71,7 @@ struct App {
     mon_rows: Vec<MonRow>,
     dev_model: Rc<VecModel<DeviceRow>>,
     mon_model: Rc<VecModel<MonitorRow>>,
+    sound_model: Rc<VecModel<SoundRow>>,
     show_all: bool,
     usb_identify: bool,
     highlight: Option<String>,
@@ -101,6 +112,7 @@ fn empty_config() -> Config {
         },
         watchdog: Watchdog::default(),
         desktop: Default::default(),
+        sound: Default::default(),
     }
 }
 
@@ -114,6 +126,17 @@ fn to_dev(r: &DevRow) -> DeviceRow {
         connected: r.connected,
         trigger: r.trigger,
         highlight: r.highlight,
+    }
+}
+
+fn sound_row(title: &str, c: &Choice) -> SoundRow {
+    SoundRow {
+        title: title.into(),
+        choice: model::sound_index(c),
+        path: match c {
+            Choice::File(p) => p.into(),
+            _ => "".into(),
+        },
     }
 }
 
@@ -161,6 +184,39 @@ impl App {
         self.ui().set_banner_kind(kind);
     }
 
+    /// Show `work`'s sound settings, with fresh rows (see `on_discard`).
+    fn rebuild_sounds(&self) {
+        let s = &self.work.sound;
+        let ui = self.ui();
+        ui.set_sound_on(s.enabled);
+        ui.set_sound_volume(f32::from(s.volume));
+        ui.set_sound_note("".into());
+        self.sound_model.clear();
+        for (ev, title) in SOUND_EVENTS.into_iter().zip(["Plugged in", "Unplugged"]) {
+            self.sound_model.push(sound_row(title, s.choice(ev)));
+        }
+    }
+
+    fn set_sound(&mut self, row: i32, c: Choice) {
+        let i = row as usize;
+        if let (Some(ev), Some(old)) = (SOUND_EVENTS.get(i), self.sound_model.row_data(i)) {
+            self.sound_model.set_row_data(i, sound_row(&old.title, &c));
+            *self.work.sound.choice_mut(*ev) = c;
+            self.ui().set_sound_note("".into());
+            self.refresh_all();
+        }
+    }
+
+    fn show_status(&self, s: status::Status) {
+        let ui = self.ui();
+        ui.set_daemon_running(s.running);
+        ui.set_daemon(s.daemon.into());
+        ui.set_last_event(s.last_event.into());
+        ui.set_last_apply(s.last_apply.into());
+        ui.set_metrics(s.metrics.into());
+        ui.set_counters(s.counters.into());
+    }
+
     fn refresh_devices(&mut self) {
         let rows = model::device_rows(
             &self.work,
@@ -182,6 +238,13 @@ impl App {
 
     /// Validation + dirty flag + both tables. Called after every edit.
     fn refresh_all(&mut self) {
+        // Same monitor, new EDID serial: keep its row and settings. Applied to
+        // both copies, so it doesn't count as an unsaved edit.
+        let live: Vec<&str> = self.displays.iter().map(|d| d.key.as_str()).collect();
+        self.work.follow_serial_changes(&live);
+        if let Some(s) = &mut self.saved {
+            s.follow_serial_changes(&live);
+        }
         self.refresh_devices();
         self.refresh_monitors();
         let (global, per) = model::validate(&self.work, &self.displays);
@@ -492,27 +555,13 @@ fn tray_host_present() -> bool {
     true // Windows notification area / macOS menu bar always exist.
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args().skip(1);
-    let mut cfg_path = None;
-    let mut hidden = false;
-    while let Some(a) = args.next() {
-        match a.as_str() {
-            "--config" => cfg_path = args.next().map(PathBuf::from),
-            "--hidden" => hidden = true,
-            "-h" | "--help" => {
-                println!(
-                    "jankykvm-gui [--config PATH] [--hidden]\nSettings window for jankykvm (tray icon included).\n--hidden: start in the tray only (login autostart)."
-                );
-                return Ok(());
-            }
-            other => return Err(format!("unknown argument {other:?}").into()),
-        }
-    }
-    let cfg_path = cfg_path
-        .or_else(jankykvm_core::config::default_path)
-        .ok_or("can't find the config directory")?;
-
+/// Run the settings app in this process until it quits. Must be called on the
+/// main thread. `hidden`: start in the tray only (login autostart).
+pub fn run(
+    cfg_path: PathBuf,
+    hidden: bool,
+    start_daemon: StartDaemon,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut tray_ok = tray_host_present();
     if hidden && !tray_ok {
         // At login, autostart can run before the shell's AppIndicator
@@ -525,7 +574,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if !tray_ok {
             eprintln!(
-                "jankykvm-gui: --hidden but no tray host after {} s (GNOME: AppIndicator extension); not starting",
+                "jankykvm gui: --hidden but no tray host after {} s (GNOME: AppIndicator extension); not starting",
                 TRAY_WAIT.as_secs()
             );
             return Ok(());
@@ -535,7 +584,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use jankykvm_daemon::ipc::gui_instance::{self, Start};
     let (start, note) = gui_instance::start(!hidden);
     if let Some(n) = note {
-        eprintln!("jankykvm-gui: {n}");
+        eprintln!("jankykvm gui: {n}");
     }
     let primary = match start {
         Start::First(p) => p,
@@ -552,6 +601,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mon_model = Rc::new(VecModel::<MonitorRow>::default());
     ui.set_devices(ModelRc::from(dev_model.clone()));
     ui.set_monitors(ModelRc::from(mon_model.clone()));
+    let sound_model = Rc::new(VecModel::<SoundRow>::default());
+    ui.set_sounds(ModelRc::from(sound_model.clone()));
+    ui.set_can_browse(cfg!(windows));
     ui.set_config_path(cfg_path.display().to_string().into());
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     ui.set_daemon("checking…".into());
@@ -590,6 +642,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             mon_rows: vec![],
             dev_model,
             mon_model,
+            sound_model,
             show_all: false,
             usb_identify: false,
             highlight: None,
@@ -602,6 +655,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
     });
     with_app(|a| {
+        a.rebuild_sounds();
         a.refresh_all();
         if let Some((k, m)) = msg {
             a.banner(k, m);
@@ -662,6 +716,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     });
+    ui.on_remove_monitor(|row| {
+        with_app(|a| {
+            if let Some(r) = a.mon_rows.get(row as usize).cloned()
+                && model::remove_monitor(&mut a.work, &r)
+            {
+                a.refresh_all();
+                if a.ui().get_config_valid() {
+                    a.banner(
+                        BannerKind::Info,
+                        "Removed. Save to make it permanent, or Discard changes to get it back.",
+                    );
+                }
+            }
+        });
+    });
     ui.on_identify_monitor(|row| {
         with_app(|a| a.identify(row as usize));
     });
@@ -696,11 +765,100 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.on_save(|| {
         with_app(App::save);
     });
+    ui.on_sound_edited(|| {
+        with_app(|a| {
+            a.work.sound.enabled = a.ui().get_sound_on();
+            a.work.sound.volume = a.ui().get_sound_volume().round().clamp(0.0, 100.0) as u8;
+            a.refresh_all();
+        });
+    });
+    ui.on_sound_choice(|row, index| {
+        with_app(|a| {
+            if let Some(c) = model::sound_choice(index) {
+                a.set_sound(row, c);
+            }
+        });
+    });
+    ui.on_sound_path(|row, path| {
+        with_app(|a| a.set_sound(row, Choice::File(path.into())));
+    });
+    #[cfg(windows)]
+    ui.on_sound_browse(|row| {
+        with_app(|a| a.ui().set_sound_busy(true));
+        std::thread::spawn(move || {
+            let picked = jankykvm_daemon::pick_wav();
+            post(move |a| {
+                a.ui().set_sound_busy(false);
+                if let Some(p) = picked {
+                    a.set_sound(row, Choice::File(p));
+                    a.rebuild_sounds(); // the text field may have been typed in
+                }
+            });
+        });
+    });
+    ui.on_sound_play(|row| {
+        with_app(|a| {
+            let Some(ev) = SOUND_EVENTS.get(row as usize).copied() else {
+                return;
+            };
+            a.ui().set_sound_busy(true);
+            a.ui().set_sound_note("".into());
+            let s = a.work.sound.clone();
+            std::thread::spawn(move || {
+                let r = jankykvm_daemon::sound::play(&s, ev);
+                post(move |a| {
+                    a.ui().set_sound_busy(false);
+                    if let Err(e) = r {
+                        let e = jankykvm_core::usb::sanitize_for_terminal(&e, 300);
+                        a.ui().set_sound_note(format!("Can't play it: {e}").into());
+                    }
+                });
+            });
+        });
+    });
+    ui.on_run_daemon(move || {
+        with_app(|a| {
+            let ui = a.ui();
+            if ui.get_daemon_starting() {
+                return;
+            }
+            if a.saved.is_none() {
+                ui.set_daemon_note("Save a config first; the daemon needs one to start.".into());
+                return;
+            }
+            ui.set_daemon_starting(true);
+            ui.set_daemon_note("".into());
+            let path = a.cfg_path.clone();
+            std::thread::spawn(move || {
+                let r = start_daemon(&path);
+                let s = status::now();
+                post(move |a| {
+                    let ui = a.ui();
+                    ui.set_daemon_starting(false);
+                    ui.set_daemon_note(match r {
+                        Ok(()) => "".into(),
+                        Err(e) => format!(
+                            "Couldn't start it: {}",
+                            jankykvm_core::usb::sanitize_for_terminal(&e, 400)
+                        )
+                        .into(),
+                    });
+                    a.show_status(s);
+                });
+            });
+        });
+    });
     ui.on_discard(|| {
         with_app(|a| {
             let (saved, work, msg) = load(&a.cfg_path);
             a.saved = saved;
             a.work = work;
+            // Rebuild the rows instead of updating them: once the user picks a
+            // dropdown entry or types a nickname, that widget no longer follows
+            // the model, so it kept showing the discarded value.
+            a.mon_rows.clear();
+            a.mon_model.clear();
+            a.rebuild_sounds();
             a.refresh_all();
             match msg {
                 Some((k, m)) => a.banner(k, m),
@@ -736,13 +894,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     tray.on_about(|| {
         with_app(|a| {
-            a.ui().set_tab(3);
+            a.ui().set_tab(ABOUT_TAB);
             a.show();
         });
     });
     tray.on_check_update(|| {
         with_app(|a| {
-            a.ui().set_tab(3);
+            a.ui().set_tab(ABOUT_TAB);
             a.show();
             updater::check(a);
         });
@@ -753,10 +911,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match jankykvm_daemon::ipc::request("quit") {
             Ok(r) if r.contains("\"ok\":true") => {}
             Ok(r) => eprintln!(
-                "jankykvm-gui: daemon refused quit: {}",
+                "jankykvm gui: daemon refused quit: {}",
                 jankykvm_core::usb::sanitize_for_terminal(&r, 200)
             ),
-            Err(e) => eprintln!("jankykvm-gui: daemon not stopped: {e}"),
+            Err(e) => eprintln!("jankykvm gui: daemon not stopped: {e}"),
         }
         with_app(App::quit);
     });
@@ -764,18 +922,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `quit` on the GUI channel (from `service install`/`uninstall`) exits
     // the GUI only; the tray menu's Quit additionally stops the daemon.
     if let Err(e) = primary.serve(|| post(|a| a.raise()), || post(App::quit)) {
-        eprintln!("jankykvm-gui: single-instance channel unavailable: {e}");
+        eprintln!("jankykvm gui: single-instance channel unavailable: {e}");
     }
 
     status::spawn(visible, |s| {
-        post(move |a| {
-            let ui = a.ui();
-            ui.set_daemon(s.daemon.into());
-            ui.set_last_event(s.last_event.into());
-            ui.set_last_apply(s.last_apply.into());
-            ui.set_metrics(s.metrics.into());
-            ui.set_counters(s.counters.into());
-        })
+        post(move |a| a.show_status(s));
     });
 
     if !hidden {

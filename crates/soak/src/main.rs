@@ -266,6 +266,8 @@ fn real_main() -> Result<bool, String> {
         config_path: PathBuf::from("(soak)"),
         placements: None,
         write_apply_log: false,
+        sounds: false,
+        sounds_started: 0,
         act_counter: Some(acted.clone()),
         periodic: jankykvm_daemon::metrics::Periodic::new(
             &Default::default(),

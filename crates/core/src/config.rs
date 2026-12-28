@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::sound::Sound;
 use crate::usb::{UsbDevice, VidPid, parse_hex_id};
 
 /// Hard cap on config size; a display config is a few KB at most.
@@ -26,6 +27,8 @@ pub struct Config {
     pub watchdog: Watchdog,
     #[serde(default, skip_serializing_if = "Desktop::is_default")]
     pub desktop: Desktop,
+    #[serde(default, skip_serializing_if = "Sound::is_default")]
+    pub sound: Sound,
 }
 
 /// Desktop extras around a switch.
@@ -330,6 +333,49 @@ impl Config {
         self.displays.iter().find(|d| d.key == key)
     }
 
+    /// Point rules at monitors whose key changed only because the EDID serial
+    /// switched between a real one and filler (`0xffffffff`). Mirror targets
+    /// follow too. Returns the `(old, new)` keys. In memory only.
+    ///
+    /// Never guesses: a connected monitor with its own rule keeps it, and
+    /// nothing happens unless there is exactly one rule and exactly one
+    /// connected monitor of that vendor and model.
+    pub fn follow_serial_changes(&mut self, connected: &[&str]) -> Vec<(String, String)> {
+        use crate::display::{differs_only_by_filler_serial, edid_key_parts};
+        // Connector-suffixed keys count as the same model, so twins block this.
+        let model = |k: &str| {
+            let k = k.split('@').next().unwrap_or(k);
+            edid_key_parts(k).map(|(m, _)| m.to_owned())
+        };
+        let mut moved = Vec::new();
+        for new in connected {
+            let Some(m) = model(new) else { continue };
+            let same = |k: &str| model(k).as_deref() == Some(m.as_str());
+            let mut rules = self.displays.iter().filter(|r| same(&r.key));
+            let (Some(rule), None) = (rules.next(), rules.next()) else {
+                continue;
+            };
+            if connected.iter().filter(|k| same(k)).count() == 1
+                && differs_only_by_filler_serial(&rule.key, new)
+            {
+                moved.push((rule.key.clone(), (*new).to_owned()));
+            }
+        }
+        for (old, new) in &moved {
+            for r in &mut self.displays {
+                if r.key == *old {
+                    r.key.clone_from(new);
+                }
+                for a in [&mut r.on_connect, &mut r.on_disconnect] {
+                    if matches!(a, Action::Mirror(t) if t == old) {
+                        *a = Action::Mirror(new.clone());
+                    }
+                }
+            }
+        }
+        moved
+    }
+
     /// Every rule we can check without knowing which displays are connected.
     pub fn validate(&self) -> Result<(), Vec<ConfigIssue>> {
         let mut out = Vec::new();
@@ -376,6 +422,10 @@ impl Config {
         }
         if self.safety.hold_off_after_resume_s > 600 {
             out.push(issue(None, "safety.hold_off_after_resume_s must be <= 600"));
+        }
+
+        for m in self.sound.problems() {
+            out.push(issue(None, m));
         }
 
         // displays
@@ -636,6 +686,7 @@ pub fn starter(trigger: VidPid, displays: &[crate::display::Display]) -> Config 
         },
         watchdog: Watchdog::default(),
         desktop: Desktop::default(),
+        sound: Sound::default(),
     }
 }
 

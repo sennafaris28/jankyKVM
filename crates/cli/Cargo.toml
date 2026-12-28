@@ -1,6 +1,6 @@
 [package]
 name = "jankykvm"
-description = "USB-triggered display switcher (CLI)"
+description = "USB-triggered display switcher (CLI, daemon and settings window)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,7 @@ jankykvm-usb = { path = "../usb" }
 jankykvm-display = { path = "../display" }
 jankykvm-daemon = { path = "../daemon" }
 jankykvm-update = { path = "../update" }
+jankykvm-gui = { path = "../gui" }
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 serde_json = "1"
 directories = "6"

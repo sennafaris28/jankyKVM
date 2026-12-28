@@ -23,8 +23,9 @@ struct Cli {
     /// Config file (default: per-user config dir, see `jankykvm config path`)
     #[arg(long, global = true, value_name = "PATH")]
     config: Option<std::path::PathBuf>,
+    /// Without one: open the settings window (e.g. a double-click)
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
@@ -39,7 +40,11 @@ enum Cmd {
     #[command(subcommand)]
     Config(ConfigCmd),
     /// Daemon: watch USB and switch displays when the trigger device comes or goes
-    Run,
+    Run {
+        /// No terminal: log to daemon.log in the state dir
+        #[arg(long)]
+        background: bool,
+    },
     /// Show the running daemon's state and counters
     Stats {
         /// Raw JSON (as served over the socket)
@@ -52,8 +57,20 @@ enum Cmd {
     Stop,
     /// Check USB, display backend, config, daemon and autostart (read-only)
     Doctor,
-    /// Open the settings window (`jankykvm-gui`, next to this binary)
-    Gui,
+    /// Open the settings window (also what running `jankykvm` alone does)
+    Gui {
+        /// Start in the tray only (used at login)
+        #[arg(long)]
+        hidden: bool,
+        /// Run in this process instead of starting a separate one
+        #[arg(long, hide = true)]
+        foreground: bool,
+    },
+    /// Play the sound configured for an event (the daemon uses this)
+    Sound {
+        /// on_connect | on_disconnect
+        event: jankykvm_core::config::Event,
+    },
     /// Per-user autostart for the daemon and tray icon
     #[command(subcommand)]
     Service(ServiceCmd),
@@ -175,7 +192,11 @@ fn main() -> ExitCode {
     let _profiler = dhat::Profiler::new_heap();
     let cli = Cli::parse();
     let cfg_path = cli.config.clone();
-    let res = match cli.cmd {
+    let cmd = cli.cmd.unwrap_or(Cmd::Gui {
+        hidden: false,
+        foreground: false,
+    });
+    let res = match cmd {
         Cmd::Usb(UsbCmd::List { out, hide_noise }) => usb_list(out, hide_noise),
         Cmd::Usb(UsbCmd::Watch { out }) => usb_watch(out),
         Cmd::Display(DisplayCmd::List { json }) => display_cmd::list(json),
@@ -191,17 +212,19 @@ fn main() -> ExitCode {
             config_cmd::init(cfg_path, trigger, force)
         }
         Cmd::Config(ConfigCmd::Check) => config_cmd::check(cfg_path),
-        Cmd::Run => daemon_cmd::run(cfg_path),
+        Cmd::Run { background: false } => daemon_cmd::run(cfg_path),
+        Cmd::Run { background: true } => daemon_cmd::run_background(cfg_path),
         Cmd::Stats { json } => daemon_cmd::stats(json),
         Cmd::Reload => daemon_cmd::reload(),
         Cmd::Stop => daemon_cmd::stop(),
         Cmd::Doctor => doctor::run(cfg_path),
-        Cmd::Gui => open_gui(cfg_path),
+        Cmd::Gui { hidden, foreground } => gui(cfg_path, hidden, foreground),
         Cmd::Service(ServiceCmd::Install {
             dry_run,
             no_gui,
             from_update,
         }) => service::install(cfg_path, dry_run, no_gui, from_update),
+        Cmd::Sound { event } => sound(cfg_path, event),
         Cmd::Update { check, yes } => update_cmd::run(cfg_path, check, yes),
         Cmd::Service(ServiceCmd::Uninstall { dry_run, purge }) => {
             service::uninstall(dry_run, purge)
@@ -220,28 +243,31 @@ fn main() -> ExitCode {
 
 pub(crate) type Res = Result<(), Box<dyn std::error::Error>>;
 
-/// `jankykvm gui`: start `jankykvm-gui` from this binary's own directory (never
-/// from `$PATH` or the current dir) and return; it runs on its own.
-fn open_gui(cfg_path: Option<std::path::PathBuf>) -> Res {
-    let exe = std::env::current_exe()?.canonicalize()?;
-    let name = if cfg!(windows) {
-        "jankykvm-gui.exe"
-    } else {
-        "jankykvm-gui"
-    };
-    let gui = exe.parent().ok_or("binary has no parent dir")?.join(name);
-    if !gui.is_file() {
-        return Err(format!(
-            "{} not found (build it with cargo build --release)",
-            gui.display()
-        )
-        .into());
+/// `jankykvm gui`. From a terminal or a double-click it starts itself again,
+/// detached, and returns, so the window outlives the terminal. `--hidden`
+/// (autostart) and `--foreground` are that second process.
+fn gui(cfg_path: Option<std::path::PathBuf>, hidden: bool, foreground: bool) -> Res {
+    if hidden || foreground {
+        jankykvm_daemon::close_own_console();
+        let path = config_cmd::resolve_path(cfg_path)?;
+        return jankykvm_gui::run(path, hidden, service::start_daemon);
     }
-    let mut cmd = std::process::Command::new(&gui);
+    let mut args = vec!["gui".into(), "--foreground".into()];
     if let Some(c) = cfg_path {
-        cmd.arg("--config").arg(c);
+        args.push("--config".into());
+        args.push(std::path::absolute(c)?.into_os_string());
     }
-    cmd.stdin(std::process::Stdio::null()).spawn()?;
+    service::spawn_detached(&std::env::current_exe()?, &args)?;
+    Ok(())
+}
+
+fn sound(cfg_path: Option<std::path::PathBuf>, ev: jankykvm_core::config::Event) -> Res {
+    let cfg = jankykvm_core::config::Config::load(&config_cmd::resolve_path(cfg_path)?)?;
+    if !cfg.sound.audible(ev) {
+        println!("no sound for {} (see [sound] in the config)", ev.name());
+        return Ok(());
+    }
+    jankykvm_daemon::sound::play(&cfg.sound, ev)?;
     Ok(())
 }
 

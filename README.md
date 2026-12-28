@@ -8,7 +8,7 @@ This is the Rust rewrite; the original Python/PowerShell/Swift version lives on 
 > `display apply <profile>` (GNOME only) as dry-run, verify, or a real switch with a 30 s keep-or-revert prompt, and
 > `jankykvm run`: the daemon that switches automatically on dongle plug/unplug, with the safety gates, plus `stats` / `reload`.
 > Step 6: daemon self-metrics + watchdog, and the `jankykvm-soak` harness (results in `soak-results/`).
-> Step 7: `jankykvm-gui`, the settings window + tray icon (Linux).
+> Step 7: `jankykvm gui`, the settings window + tray icon (Linux).
 > Step 8: **Windows** backend (CCD API), Windows daemon gates, named-pipe IPC and metrics. It's compile- and clippy-checked
 > and the planner is unit-tested, but it's **untested on real Windows hardware** (test script: "Windows: test script").
 > Step 9: **macOS** backend (CoreGraphics), macOS daemon gates, metrics and socket location. Compile- and clippy-checked
@@ -21,6 +21,8 @@ This is the Rust rewrite; the original Python/PowerShell/Swift version lives on 
 Prebuilt archives for Linux, Windows and macOS are on the [Releases](https://github.com/sennafaris28/jankyKVM/releases) page, with a `SHA256SUMS` file. They're built by `.github/workflows/release.yml` whenever a `v*` tag is pushed. Only the Linux build has been tested on real hardware; the macOS binaries are unsigned.
 
 ## Build
+
+Everything is **one executable**, `jankykvm`: the command line, the daemon (`jankykvm run`) and the settings window + tray (`jankykvm gui`). The daemon and the window still run as separate processes, so a crash in the window can't stop switching. On Linux this means the whole program needs `libfontconfig1`, also with `--no-gui`.
 
 ```bash
 cargo build --release
@@ -50,9 +52,8 @@ cargo build --release
 
 # settings window + tray icon (separate process; closing the window keeps everything running,
 # tray → "Quit jankyKVM" also stops the daemon)
-./target/release/jankykvm-gui
-./target/release/jankykvm-gui --config /some/other/config.toml
-./target/release/jankykvm gui            # same, launched from the CLI
+./target/release/jankykvm                # or double-click it; same as `jankykvm gui`
+./target/release/jankykvm gui --config /some/other/config.toml
 
 # health check (read-only)
 ./target/release/jankykvm doctor
@@ -80,8 +81,8 @@ The binary needs no root and no udev rules: enumeration and hotplug only read de
 | `crates/usb` | `UsbWatcher` trait, `NusbWatcher` (real), `MockUsbWatcher` (tests/soak). |
 | `crates/display` | `DisplayBackend` trait (`list`, `apply(target, DryRun/Verify/Real)`), runtime `detect()`, GNOME/Mutter backend + pure planner, Windows CCD backend (`windows/`, FFI) + pure planner (`winplan.rs`), macOS CoreGraphics backend (`macos/`, FFI) + pure planner (`macplan.rs`, reuses `winplan::layout`). |
 | `crates/daemon` | `jankykvm run`: event loop, level-triggered pipeline + safety gates (pure, unit-tested), logind (Linux) / WTS + power notifications (Windows) / CGSession + IOKit power (macOS) lock/sleep, IPC socket or named pipe, single-instance lock, `apply.log`. |
-| `crates/cli` | `jankykvm` binary (clap), incl. `doctor` and `service install/uninstall` (`service.rs`: pure per-OS planner + executor). Also `jankykvmd`: the daemon without a console window, for the Windows logon task. |
-| `crates/gui` | `jankykvm-gui` binary: Slint settings window + tray. `.slint` files in `ui/`, logic in `src/`. |
+| `crates/cli` | `jankykvm` binary (clap), incl. `doctor` and `service install/uninstall` (`service.rs`: pure per-OS planner + executor). This is the only executable; it runs `crates/gui` for `jankykvm gui`. |
+| `crates/gui` | Library behind `jankykvm gui`: Slint settings window + tray. `.slint` files in `ui/`, logic in `src/`. |
 | `crates/update` | `jankykvm update` and the GUI's update button: release list, download, minisign verification, unpacking. |
 | `crates/soak` | `jankykvm-soak` binary: drives the real `Daemon::run` loop with synthetic USB events, samples RSS/FD/threads, fails on growth. |
 
@@ -114,6 +115,8 @@ Config refers to monitors by key, never by index. The rules live in `core::displ
 3. If two monitors still end up with the same EDID key (some cheap monitors ship identical serials), each gets `@<connector>` appended.
 
 So two identical monitors always get two keys, which means two GUI rows. Keys are tied to the monitor, not the port. On the dev laptop, `HDMI-1` has had 4 different monitors attached according to `~/.config/monitors.xml`, so keying by connector there would mix up their settings.
+
+Some monitors report a real serial at one connection and the filler `0xffffffff` at another (seen on Windows, 28/12/2026). The key changes with it, so the only rule for that vendor and model is used for the only connected monitor of it, as long as exactly one of the two serials is filler. With two rules or two monitors of that model, nothing is guessed. A leftover row in the settings window has a **Remove** button while its monitor is unplugged.
 
 ### Backend detection (Linux, at runtime)
 
@@ -149,6 +152,24 @@ Loading is strict:
 "Never zero displays" is checked in two places:
 - `config check` / the GUI test it against every known display. A display without a rule counts as `leave`.
 - `profile::resolve` refuses at apply time. This is the authoritative check, and `never_disable_all = false` doesn't unlock it, because Mutter rejects an empty config anyway.
+
+### Sounds
+
+A sound plays after the dongle was plugged in or out and its profile was applied (also when the displays already matched). Set it on the settings window's **Sound** tab, or in the config:
+
+```toml
+[sound]
+enabled = true
+volume = 60                                # 0..=100
+on_connect = "chime"                       # chime | blip | pop | none | file:<path>
+on_disconnect = 'file:C:\sounds\bye.wav'   # single quotes: backslashes stay as they are
+```
+
+- That's on by default. A `[sound]` section is only written once you change something, because versions before 0.1.10 refuse unknown sections.
+- The built-in sounds are generated in code (`core::sound`), so there are no audio files to license. Your own must be a `.wav` (PCM or 32-bit float, at most 20 MB); the first 10 s are played.
+- The daemon starts `jankykvm sound <event>` for it, so audio drivers never load into the daemon and a stuck audio device can't delay a switch. A sound that can't be played is one line in the log. You can run that command yourself to test.
+- Players: Windows `PlaySound`; Linux `pw-play`, `paplay` or `aplay`; macOS `afplay`. **Linux and macOS playback is untested.** The Browse button is Windows only; elsewhere type the path.
+- Nothing plays when a switch fails, or when a layout is only re-applied because a monitor was plugged in.
 
 ## Profile resolution (`core::profile::resolve`)
 
@@ -370,9 +391,11 @@ Both fetch the RustSec advisory database from GitHub. That is the only network a
 - GUI tree, all permissive: `BSD-3-Clause` (tiny-skia), `ISC` (libloading), `BSL-1.0` (clipboard-win, error-code; Windows only).
 - `r-efi`'s license expression includes LGPL-2.1+, but only as one alternative to MIT/Apache, and it only builds for UEFI targets.
 
-## GUI (`jankykvm-gui`)
+## GUI (`jankykvm gui`)
 
 A separate process from the daemon. It edits the config file, saves it atomically (`Config::save`: temp file + fsync + rename, 0600), then sends `reload` over the daemon's socket. Closing the window **hides it to the tray**. The tray's **"Quit jankyKVM (stops switching)"** sends `quit` to the daemon and then exits the GUI, so nothing switches until the next login (autostart) or `jankykvm run`. That was the owner's call (18/12/2026); before, Quit left the daemon running. The daemon still never depends on the GUI: a GUI *crash* doesn't stop switching. With no tray host, closing the window quits only the GUI.
+
+**Run daemon.** While the daemon isn't running, the Status tab has a "Run daemon" button. It starts the installed service (systemd / launchd / Task Scheduler), or, without one or with a different `--config`, `jankykvm run --background`, which logs to `daemon.log` in the state dir. Starting the daemon doesn't switch anything; it acts on the next plug or unplug.
 
 **Single instance.** Only one settings app runs per user. A second launch (app-menu launcher, `jankykvm gui`, or running the binary again) takes the `gui.lock` check, finds it held, sends `show` to the running one over `gui.sock` (Windows: `\\.\pipe\jankykvm-gui-<SID>`, with the same DACL and server-SID checks as the daemon pipe), and exits. The running one un-hides, un-minimises and asks for focus. Wayland compositors may refuse the focus request (focus-stealing prevention), but the window is still shown. A second `--hidden` launch (autostart) just exits quietly. If the runtime dir is unusable, the GUI logs why and runs without the check instead of not starting. A second launch with a *different* `--config` also just raises the running window. On Wayland the app_id is `jankykvm`, matching the launcher `jankykvm.desktop`, so GNOME shows the jankyKVM icon and groups the window under it.
 
@@ -396,7 +419,7 @@ A separate process from the daemon. It edits the config file, saves it atomicall
 
 **Accessibility.** Everything is a standard Fluent widget, reachable with Tab / Shift+Tab / Space / arrow keys, and checkboxes and dropdowns carry accessible labels ("On disconnect action for ASUSTek…"). State is never colour-only: connected/not connected is written out, errors are prefixed with ⚠ / "Error:", greyed rows also say "not connected". All sizes are logical pixels or `rem`, so 100–200% scaling (`GDK_SCALE`, GNOME fractional scaling, or `SLINT_SCALE_FACTOR=1.5` for a quick check) scales the layout as a whole.
 
-**Verified headless** (16/12/2026) with Slint's MCP debug server (`SLINT_EMIT_DEBUG_INFO=1 SLINT_MCP_PORT=9315 SLINT_BACKEND=headless cargo run -p jankykvm-gui --features slint/mcp -- --config <copy>`): all four tabs render with live data (3 USB devices, dongle ticked; the 2 monitors with their current rules; daemon stats). Picking "Turn off" for both on-disconnect rows shows the ⚠ errors and disables Save/Test. The config copy was byte-identical afterwards. **Not verified by me:** Test/Keep/Revert (real display changes; your call), the identify overlay on a real compositor, the tray menu, and HiDPI/keyboard walkthroughs on a real session.
+**Verified headless** (16/12/2026, when the GUI was still its own binary) with Slint's MCP debug server (`slint/mcp` feature, `SLINT_BACKEND=headless`): all four tabs render with live data (3 USB devices, dongle ticked; the 2 monitors with their current rules; daemon stats). Picking "Turn off" for both on-disconnect rows shows the ⚠ errors and disables Save/Test. The config copy was byte-identical afterwards. **Not verified by me:** Test/Keep/Revert (real display changes; your call), the identify overlay on a real compositor, the tray menu, and HiDPI/keyboard walkthroughs on a real session.
 
 ## Windows (build step 8, untested on real hardware)
 
@@ -428,8 +451,9 @@ Everything in this section compiles for `x86_64-pc-windows-msvc` and passes clip
   - All pipe I/O is overlapped with 2 s timeouts (40 s for `reload`); on timeout the I/O is cancelled *and waited for* before buffers are released.
 - **Single instance:** `daemon.lock` in `%LOCALAPPDATA%\jankykvm\data` (std `File::try_lock` = `LockFileEx`). `apply.log` and `placements.toml` live there too.
 - **Metrics:** working set (RSS), handle count (`GetProcessHandleCount`, reported as `fds`), threads and child processes (ToolHelp snapshot), CPU (`GetProcessTimes`, converted to the same 10 ms ticks as Linux). Windows has no zombie processes, so `zombies` is always 0.
-- **Tray/GUI:** the same `jankykvm-gui`; Slint's `SystemTrayIcon` uses the Win32 notification area directly (the spec suggested the `tray-icon` crate; Slint's built-in avoids a second tray stack and ~0 extra crates). Identify finds the monitor by name, else by desktop position (winit names Windows outputs `\\.\DISPLAY1`, not `HDMI-1`).
-- Autostart: `jankykvm service install` (step 10) registers Task Scheduler at-logon tasks running `jankykvmd.exe` (no console window; logs to `%LOCALAPPDATA%\jankykvm\data\daemon.log`) and `jankykvm-gui.exe --hidden`. See "Install / autostart".
+- **Tray/GUI:** the same `jankykvm gui`; Slint's `SystemTrayIcon` uses the Win32 notification area directly (the spec suggested the `tray-icon` crate; Slint's built-in avoids a second tray stack and ~0 extra crates). Identify finds the monitor by name, else by desktop position (winit names Windows outputs `\\.\DISPLAY1`, not `HDMI-1`).
+- Autostart: `jankykvm service install` (step 10) registers Task Scheduler at-logon tasks running `jankykvm.exe run --background` (logs to `%LOCALAPPDATA%\jankykvm\data\daemon.log`) and `jankykvm.exe gui --hidden`.
+- **One exe, no stray console window.** `jankykvm.exe` is a console program, so terminals wait for it and the "keep?" prompt works. Its manifest sets [`consoleAllocationPolicy` = `detached`](https://learn.microsoft.com/windows/console/console-allocation-policy), so Windows 11 24H2 and later don't open a console window when Explorer or Task Scheduler starts it. Older Windows ignores that; there jankyKVM closes the window itself right away, so it may flash briefly. See "Install / autostart".
 
 ### `unsafe`
 Windows needs FFI, so `unsafe` exists only in `display/src/windows/`, `daemon/src/win/`, `daemon/src/ipc/windows.rs`, `daemon/src/session_windows.rs` and `daemon/src/metrics_windows.rs` (each opts in with `#![allow(unsafe_code)]` against the workspace `deny`). Every block has a `// SAFETY:` comment, enforced by clippy's `undocumented_unsafe_blocks` lint (workspace-wide, so it's an error under `-D warnings`). Every site is annotated (76 `SAFETY` comments as of v0.1.8); none elsewhere.
@@ -504,7 +528,7 @@ Then:
 
 **10. GUI:**
 ```powershell
-.\target\release\jankykvm-gui.exe
+.\target\release\jankykvm.exe gui
 ```
 - All 4 tabs should show data.
 - Identify should put the label on the right monitor.
@@ -567,7 +591,7 @@ Everything here compiles for `aarch64-apple-darwin` and passes clippy `-D warnin
   - FDs: `proc_pidinfo(PROC_PIDLISTFDS)`, counting the filled entries.
   - CPU: `getrusage`, in the same 10 ms ticks. Not `pti_total_*`, which is in Mach time units on Apple Silicon.
   - Children/zombies: always 0. The macOS backend spawns no processes.
-- **GUI/tray:** the same `jankykvm-gui`. Slint's `SystemTrayIcon` uses the menu bar. Identify matches the monitor by name, else by position (unverified on macOS).
+- **GUI/tray:** the same `jankykvm gui`. Slint's `SystemTrayIcon` uses the menu bar. Identify matches the monitor by name, else by position (unverified on macOS).
 - Autostart: `jankykvm service install` (step 10) adds LaunchAgents `jankykvm.daemon` (restarted after a crash, logs to `~/Library/Logs/jankykvm/daemon.log`) and `jankykvm.gui` (`--hidden`). macOS 13+ shows a "Background Items Added" notice; that's expected. See "Install / autostart".
 
 ### `unsafe` on macOS
@@ -613,7 +637,7 @@ Expect a readable `CGConfigureDisplay…` plan and "verified by backend" with th
 
 **9. Sleep:** with the daemon running, sleep the Mac for ~30 s, then wake it. The log should show sleep + resume, then the hold-off.
 
-**10. GUI:** `./target/release/jankykvm-gui`. Check:
+**10. GUI:** `./target/release/jankykvm gui`. Check:
 - the tabs show data;
 - "Turn off" shows the macOS error;
 - Identify lands on the right screen;
@@ -634,7 +658,7 @@ Log out and in: the menu-bar icon should come back and `$d stats` should answer.
 ## Install / autostart (`jankykvm service`)
 
 ```bash
-cargo build --release                                   # builds jankykvm, jankykvmd, jankykvm-gui
+cargo build --release                                   # builds the one binary (and the soak test tool)
 ./target/release/jankykvm service install --dry-run      # every file (with contents) and command, nothing changed
 ./target/release/jankykvm service install                # copy binaries + register + start now
 ./target/release/jankykvm doctor                         # USB, display backend, config, daemon, autostart
@@ -646,19 +670,21 @@ Why a Rust subcommand instead of the shell "install script" the spec describes: 
 
 | | Daemon | Tray icon at login | Binaries copied to |
 |---|---|---|---|
-| Linux | systemd **user** unit `~/.config/systemd/user/jankykvm.service`: `WantedBy`/`PartOf=graphical-session.target`, `Restart=on-failure` (3 tries / 2 min). Install runs `daemon-reload` → `enable` → `restart` (restart, so a new binary is picked up). Logs: `journalctl --user -u jankykvm`. | XDG autostart `~/.config/autostart/jankykvm-gui.desktop` → `jankykvm-gui --hidden` (it shows in GNOME's startup apps, where you can toggle it). Also an **app-menu launcher** `~/.local/share/applications/jankykvm.desktop` (opens the settings window, or raises the running one) and the icon `~/.local/share/icons/hicolor/scalable/apps/jankykvm.svg`, used by both entries (`$XDG_DATA_HOME`). | `~/.local/bin` (`$XDG_BIN_HOME`) |
+| Linux | systemd **user** unit `~/.config/systemd/user/jankykvm.service`: `WantedBy`/`PartOf=graphical-session.target`, `Restart=on-failure` (3 tries / 2 min). Install runs `daemon-reload` → `enable` → `restart` (restart, so a new binary is picked up). Logs: `journalctl --user -u jankykvm`. | XDG autostart `~/.config/autostart/jankykvm-gui.desktop` → `jankykvm gui --hidden` (it shows in GNOME's startup apps, where you can toggle it). Also an **app-menu launcher** `~/.local/share/applications/jankykvm.desktop` (opens the settings window, or raises the running one) and the icon `~/.local/share/icons/hicolor/scalable/apps/jankykvm.svg`, used by both entries (`$XDG_DATA_HOME`). | `~/.local/bin` (`$XDG_BIN_HOME`) |
 | macOS | LaunchAgent `~/Library/LaunchAgents/jankykvm.daemon.plist` (`launchctl bootout` + `bootstrap gui/<uid>`), `KeepAlive` only after a failed exit, Aqua sessions only. Logs: `~/Library/Logs/jankykvm/daemon.log`. | LaunchAgent `jankykvm.gui.plist` | `~/Library/Application Support/jankykvm/bin` |
-| Windows | Task Scheduler task `jankykvm-daemon`: at logon of *you* (by SID), interactive token, least privilege, no time limit (`PT0S`; the default 72 h would kill it), not stopped on battery, 3 restarts on failure. Runs `jankykvmd.exe`: GUI subsystem, so **no console window**; logs to `%LOCALAPPDATA%\jankykvm\data\daemon.log` (rotated at 1 MiB). Never SYSTEM: display changes need your session. | Task `jankykvm-gui` → `jankykvm-gui.exe --hidden` (also GUI subsystem now) | `%LOCALAPPDATA%\Programs\jankykvm` |
+| Windows | Task Scheduler task `jankykvm-daemon`: at logon of *you* (by SID), interactive token, least privilege, no time limit (`PT0S`; the default 72 h would kill it), not stopped on battery, 3 restarts on failure. Runs `jankykvm.exe run --background`, with **no console window** (see "Daemon on Windows"); logs to `%LOCALAPPDATA%\jankykvm\data\daemon.log` (rotated at 1 MiB). Never SYSTEM: display changes need your session. | Task `jankykvm-gui` → `jankykvm.exe gui --hidden` | `%LOCALAPPDATA%\Programs\jankykvm` |
+
+Install asks a running daemon to quit and waits until it's gone before it starts the new one. (Up to 0.1.9 it didn't wait, and on Windows the new daemon could find the old one's lock, exit, and leave none running; seen live 28/12/2026.) It also deletes the separate `jankykvm-gui` / `jankykvmd` programs that versions before 0.1.10 installed.
 
 How install protects itself:
 - `systemctl` / `launchctl` / `schtasks` are absolute paths (`%SystemRoot%\System32` on Windows) and are called with argument arrays. On Unix they must be root-owned and not group/world-writable, or install refuses to run them.
 - Paths that go into unit/desktop/task files are **refused, not escaped**, if they contain anything beyond letters, digits, space and `/._-+@` (Windows: also `\:()`). So `%`, `$`, quotes and newlines can't change what systemd or the desktop launches. Plist/XML values are XML-escaped.
 - The install dir must be owned by you. If it's group/other-writable, it must sit under a directory of yours that others can't enter. Ubuntu's default `~/.local/bin` is 0775 with a private group, under a 0700 `~/.local`, and passes for that reason.
 - Binaries are copied via temp file + rename. That also works while the old daemon/tray is running (Windows: the old `.exe` is renamed out of the way).
-- Install refuses to proceed if the config doesn't load (the service would just crash-loop). It warns if a daemon is already running, e.g. a `jankykvm run` in a terminal, which you should stop first.
+- Install refuses to proceed if the config doesn't load (the service would just crash-loop).
 - Uninstall carries on past individual failures, so one locked file doesn't leave a half-removed service. `--purge` only deletes directories named `jankykvm` (or directly inside one).
 
-The tray starts **right away** on every OS, not just at the next login: Linux install ends by starting `jankykvm-gui --hidden` detached (own process group, so closing the terminal doesn't kill it), Windows runs the logon task, macOS bootstraps the LaunchAgent. If a tray is already running, install first asks it to quit over the GUI channel (`quit`, GUI only, the daemon isn't touched), so an upgrade really swaps in the new version. A tray older than 0.1.6 doesn't know `quit`; install says so and the new one takes over at the next login. `service uninstall` also asks the tray to quit instead of leaving it running until logout. Verified live on GNOME 50.1 (21/12/2026): install started a tray, and a second install replaced it with a new process.
+The tray starts **right away** on every OS, not just at the next login: Linux install ends by starting `jankykvm gui --hidden` detached (own process group, so closing the terminal doesn't kill it), Windows runs the logon task, macOS bootstraps the LaunchAgent. If a tray is already running, install first asks it to quit over the GUI channel (`quit`, GUI only, the daemon isn't touched), so an upgrade really swaps in the new version. A tray older than 0.1.6 doesn't know `quit`; install says so and the new one takes over at the next login. `service uninstall` also asks the tray to quit instead of leaving it running until logout. Verified live on GNOME 50.1 (21/12/2026): install started a tray, and a second install replaced it with a new process.
 
 No app-menu entry on macOS or Windows yet: macOS would need a signed `.app` bundle, and Windows a Start-menu shortcut (`.lnk`, written through COM). Launch the GUI with `jankykvm gui` there, or from the tray.
 
@@ -688,6 +714,8 @@ From the GUI, the installer's output goes to `update.log` in the state dir. On L
 **What it protects against:** somebody who takes over the GitHub account or swaps release files can't get their build installed. **What it doesn't:** a leaked signing key, or signing a bad build yourself.
 
 **Installed vs. running version.** Login always starts the *installed* copy. Opening an `.exe` from a downloaded folder doesn't update it. `jankykvm doctor`, `jankykvm update` and the Status tab show a mismatch.
+
+**0.1.9 can't update itself to 0.1.10 or later:** it expects the three separate programs in the archive. Install 0.1.10 by hand once (`jankykvm service install`).
 
 ### Releasing
 
@@ -726,7 +754,7 @@ Try these in order:
 4. **Unplug the external monitor's cable.** Windows reapplies its saved layout for the remaining monitors.
 5. **Reboot / sign out and in.** jankyKVM never saves to the Windows display database (`SDC_SAVE_TO_DATABASE` is never used), so Windows' own layout comes back.
 
-If the daemon caused it, stop it first: Ctrl+C in its window, or `taskkill /im jankykvm.exe` (installed service: `schtasks /End /TN jankykvm-daemon`, or `taskkill /im jankykvmd.exe`).
+If the daemon caused it, stop it first: Ctrl+C in its window, or `taskkill /im jankykvm.exe` (installed service: `schtasks /End /TN jankykvm-daemon`, or `jankykvm stop`).
 
 ### macOS
 jankyKVM can't turn a Mac display off, so "black" here means an unwanted mirror or arrangement, or a display that didn't wake.
@@ -773,7 +801,7 @@ The daemon added **no new crates**. Single-instance locking uses std `File::try_
 | OS / desktop | `usb list` | `usb watch` | `display list` | `display apply` | `run` (daemon) |
 |---|---|---|---|---|---|
 | Linux: Ubuntu 26.04, GNOME 50.1 Wayland | Tested | Tested (live replug confirmed by the owner) | Tested. Matches Mutter `GetCurrentState` and `~/.config/monitors.xml`. | `--dry-run` tested. `--verify` (forward + rollback) accepted by live Mutter for panel-only, external-only and mirror plans. Real apply tested by the owner (on_disconnect + on_connect, keep and revert), after fixing the stale-primary bug. | Unit-tested gates and concurrency. Live smoke test with a never-matching trigger: startup, lock gate read, sleep subscription, IPC `stats`/`reload`/unknown command, second instance refused, 0 idle CPU. **Not yet run with the real dongle**, and suspend/lock not exercised live. `service install`: dry-run + unit/desktop validators only. |
-| Linux GUI (`jankykvm-gui`), GNOME 50.1 | Headless (Slint MCP): all tabs, live USB + monitor data, validation, no writes. On the real desktop: **owner to test** (window, tray, Identify, Test/Keep/Revert, Save → reload). |
+| Linux GUI (`jankykvm gui`), GNOME 50.1 | Headless (Slint MCP): all tabs, live USB + monitor data, validation, no writes. On the real desktop: **owner to test** (window, tray, Identify, Test/Keep/Revert, Save → reload). |
 | Linux: KDE / wlroots / X11 | Same code as GNOME | Same code as GNOME | Detected, but no backend yet | No backend yet | Exits: no backend |
 | Windows 10/11 | nusb (cross-checked only) | Untested | Implemented (CCD), **untested on hardware** | Implemented (CCD, two-phase + rollback; `--verify` = `SDC_VALIDATE`), **untested** | Implemented (WTS lock, power notifications, named pipe, metrics), **untested**. All of it: `cargo clippy --target x86_64-pc-windows-msvc -D warnings` clean; planner/EDID unit-tested on Linux. |
 | macOS (Apple Silicon) | nusb (cross-checked only) | Untested | Implemented (CoreGraphics), **untested on hardware** | Implemented (mirror + arrangement, two-phase + rollback; `disable` refused; `--verify` = stage + cancel), **untested** | Implemented (CGSession lock, IOKit power, `$TMPDIR` socket, libproc metrics), **untested**. All of it: `cargo clippy --target aarch64-apple-darwin -D warnings` clean; planner unit-tested on Linux. Intel Macs not compile-checked. |
@@ -782,11 +810,11 @@ The daemon added **no new crates**. Single-instance locking uses std `File::try_
 
 jankyKVM itself is **MIT OR Apache-2.0**.
 
-`jankykvm-gui` links **Slint**, used under the **Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0** (`LicenseRef-Slint-Royalty-free-2.0`; full text in the Slint crates' `LICENSES/` folder and at https://slint.dev/terms-and-conditions). Re-read on 16/12/2026. How jankyKVM fits it:
-- §1 covers distributing "Desktop Applications": jankykvm-gui is one. ✓
+`jankykvm` links **Slint** (for its settings window), used under the **Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0** (`LicenseRef-Slint-Royalty-free-2.0`; full text in the Slint crates' `LICENSES/` folder and at https://slint.dev/terms-and-conditions). Re-read on 16/12/2026. How jankyKVM fits it:
+- §1 covers distributing "Desktop Applications": jankyKVM is one. ✓
 - §2(a) requires the `AboutSlint` widget (or the web badge) in an About screen "accessible from the top level menu". It's on the **About** tab and in the tray menu ("About jankyKVM"). ✓
 - §3 restrictions: don't distribute Slint on its own or as a toolkit, don't expose Slint APIs to third parties, no embedded-device use, keep the copyright notices. jankyKVM does none of those. ✓
-- It doesn't restrict the license of our own code, so jankyKVM stays MIT/Apache. The *combined* `jankykvm-gui` binary carries Slint's terms on top. The `jankykvm` CLI/daemon binary contains no Slint.
+- It doesn't restrict the license of our own code, so jankyKVM stays MIT/Apache. The *combined* `jankykvm` binary carries Slint's terms on top. Since 0.1.10 that's the only binary, so it applies to the command line and daemon too.
 
 **No conflict found.** One thing to watch: the royalty-free grant covers *desktop* apps; if jankyKVM ever targets an embedded device, that would need Slint's paid license.
 

@@ -66,7 +66,7 @@ jobs:
           **Already on 0.1.9 or newer?** Use "Check for updates" in the tray menu, or `jankykvm update`. It installs a release only once it's signed (`.minisig` files below).
 
           **Linux GUI** needs `libfontconfig1` (installed on any desktop).
-          **macOS**: the binaries aren't signed or notarized. After you've checked the SHA256 sum, clear the quarantine flag: `xattr -d com.apple.quarantine jankykvm jankykvm-gui`.
+          **macOS**: the binaries aren't signed or notarized. After you've checked the SHA256 sum, clear the quarantine flag: `xattr -d com.apple.quarantine jankykvm`.
           **Verify**: `sha256sum -c SHA256SUMS --ignore-missing` (on macOS: `shasum -a 256 -c SHA256SUMS --ignore-missing`).
           EOF
           gh release create "$TAG" --repo "$REPO" --verify-tag --prerelease \
@@ -111,7 +111,7 @@ jobs:
         run: cargo test --workspace --locked --no-fail-fast
 
       - name: Build
-        run: cargo build --release --locked --target "$TARGET" -p jankykvm -p jankykvm-gui
+        run: cargo build --release --locked --target "$TARGET" -p jankykvm
 
       - name: Package
         run: |
@@ -120,11 +120,11 @@ jobs:
           mkdir -p "dist/$name"
           cp README.md "dist/$name/"
           if [ "$RUNNER_OS" = "Windows" ]; then
-            cp "$out/jankykvm.exe" "$out/jankykvmd.exe" "$out/jankykvm-gui.exe" "dist/$name/"
+            cp "$out/jankykvm.exe" "dist/$name/"
             (cd dist && 7z a -tzip "$name.zip" "$name" >/dev/null)
             echo "ASSET=dist/$name.zip" >> "$GITHUB_ENV"
           else
-            cp "$out/jankykvm" "$out/jankykvm-gui" "dist/$name/"
+            cp "$out/jankykvm" "dist/$name/"
             tar -C dist -czf "dist/$name.tar.gz" "$name"
             echo "ASSET=dist/$name.tar.gz" >> "$GITHUB_ENV"
           fi

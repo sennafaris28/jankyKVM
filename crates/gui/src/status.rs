@@ -8,6 +8,7 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, Default)]
 pub struct Status {
+    pub running: bool,
     pub daemon: String,
     pub last_event: String,
     pub last_apply: String,
@@ -49,6 +50,7 @@ pub fn summarize(line: Result<String, String>) -> Status {
         ),
     };
     let mut s = Status {
+        running: true,
         daemon: format!(
             "running, {version}; pid {}, started {up}; state: {}; trigger {}",
             v["pid"],
@@ -113,13 +115,17 @@ pub fn summarize(line: Result<String, String>) -> Status {
     s
 }
 
+pub fn now() -> Status {
+    summarize(jankykvm_daemon::ipc::request("stats"))
+}
+
 pub fn spawn(visible: Arc<AtomicBool>, on_status: impl Fn(Status) + Send + 'static) {
     std::thread::Builder::new()
         .name("status-poll".into())
         .spawn(move || {
             loop {
                 if visible.load(Ordering::Relaxed) {
-                    on_status(summarize(jankykvm_daemon::ipc::request("stats")));
+                    on_status(now());
                 }
                 std::thread::sleep(Duration::from_secs(3));
             }
@@ -142,6 +148,7 @@ mod tests {
             "last_event":"0 trigger 3554:f58a connected at 001-1.4","counters":{"applies_ok":2,"collapsed":0},
             "process":{"rss_kb":6420,"fds":12,"threads":10,"children":0,"zombies":0}}"#
             .into()));
+        assert!(s.running && !summarize(Err("x".into())).running);
         assert!(s.daemon.contains("pid 42") && s.daemon.contains("present"));
         assert!(s.last_event.starts_with("trigger 3554:f58a connected"));
         assert_eq!(s.counters, "applies_ok 2");

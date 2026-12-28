@@ -61,7 +61,8 @@ impl std::error::Error for ResolveError {}
 
 /// Resolve `event`'s profile against the displays connected right now.
 ///
-/// * Connected displays without a rule are left alone.
+/// * Connected displays without a rule are left alone, unless the only rule for
+///   that model has the key it had before its EDID serial changed (noted).
 /// * Rules for displays that aren't connected are ignored (noted).
 /// * A mirror whose source is off or missing falls back to `enable` (noted).
 /// * Primary: the `enable_primary` display if any; else the current primary if it
@@ -73,6 +74,13 @@ pub fn resolve(cfg: &Config, event: Event, current: &[Display]) -> Result<Target
         return Err(ResolveError::NoDisplaysConnected);
     }
     let mut notes = Vec::new();
+    let mut cfg = cfg.clone();
+    let live: Vec<&str> = current.iter().map(|d| d.key.as_str()).collect();
+    for (old, new) in cfg.follow_serial_changes(&live) {
+        notes.push(format!(
+            "{new} has no rule; using the one for {old} (same model, its EDID serial changed)"
+        ));
+    }
     for r in &cfg.displays {
         if !current.iter().any(|d| d.key == r.key) && *r.action(event) != Action::Leave {
             notes.push(format!(
@@ -329,6 +337,48 @@ mod tests {
         assert!(!tg.is_satisfied_by(&host()));
         assert!(!t(&tg, ASUS).enabled);
         assert!(t(&tg, PANEL).primary && t(&tg, PANEL).enabled);
+    }
+
+    #[test]
+    fn rule_survives_a_serial_changing_to_or_from_filler() {
+        const REAL: &str = "edid:AUS:XG27AQDMG:FAKE00SERIAL";
+        const OTHER: &str = "edid:AUS:XG27AQDMG:FAKE00OTHER";
+        const FILLER: &str = "edid:AUS:XG27AQDMG:0xffffffff";
+        let host_with = |keys: &[&str]| {
+            let mut h = vec![host()[0].clone()];
+            for k in keys {
+                let mut d = host()[1].clone();
+                d.key = (*k).into();
+                h.push(d);
+            }
+            h
+        };
+        let off = |rules: &[&str], live: &[&str]| -> Vec<bool> {
+            let c = cfg(&rules
+                .iter()
+                .map(|k| rule(k, "enable", "disable"))
+                .collect::<String>());
+            let tg = resolve(&c, Event::Disconnect, &host_with(live)).unwrap();
+            live.iter().map(|k| !t(&tg, k).enabled).collect()
+        };
+        assert_eq!(off(&[FILLER], &[REAL]), [true]);
+        assert_eq!(off(&[REAL], &[FILLER]), [true]);
+        // Two real serials are two monitors.
+        assert_eq!(off(&[REAL], &[OTHER]), [false]);
+        // Ambiguous: never guess.
+        assert_eq!(off(&[FILLER], &[REAL, OTHER]), [false, false]);
+        assert_eq!(off(&[REAL, OTHER], &[FILLER]), [false]);
+        let (a, b) = (format!("{FILLER}@DP-1"), format!("{FILLER}@DP-2"));
+        assert_eq!(off(&[REAL], &[&a, &b]), [false, false]);
+        // An exact rule wins over a leftover one.
+        let c = cfg(&(rule(FILLER, "enable", "disable") + &rule(REAL, "enable", "enable")));
+        let tg = resolve(&c, Event::Disconnect, &host_with(&[REAL])).unwrap();
+        assert!(t(&tg, REAL).enabled);
+        // Mirror targets follow.
+        let c = cfg(&(rule(PANEL, &format!("mirror:{FILLER}"), "enable")
+            + &rule(FILLER, "enable", "enable")));
+        let tg = resolve(&c, Event::Connect, &host_with(&[REAL])).unwrap();
+        assert_eq!(t(&tg, PANEL).mirror_of.as_deref(), Some(REAL));
     }
 
     #[test]

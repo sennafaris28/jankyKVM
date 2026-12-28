@@ -78,13 +78,13 @@ impl Endpoint {
     fn not_running(self) -> &'static str {
         match self {
             Self::Daemon => "the daemon isn't running",
-            Self::Gui => "jankykvm-gui isn't running",
+            Self::Gui => "the settings app isn't running",
         }
     }
     fn peer(self) -> &'static str {
         match self {
             Self::Daemon => "the daemon",
-            Self::Gui => "jankykvm-gui",
+            Self::Gui => "the settings app",
         }
     }
 }
@@ -98,6 +98,24 @@ pub fn single_instance(dir: &std::path::Path) -> Result<std::fs::File, String> {
             dir.join(Endpoint::Daemon.lock_name()).display()
         )
     })
+}
+
+/// Wait until no daemon holds the lock. False if one still does at `timeout`.
+/// A stopped daemon can keep it for a moment after its process was told to
+/// end; a new one started in that gap would exit (seen live on Windows,
+/// 28/12/2026: an install left no daemon running).
+pub fn wait_for_no_daemon(dir: &std::path::Path, timeout: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        // Taken and dropped again right away.
+        if single_instance(dir).is_ok() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 /// Serve the daemon's channel (`stats`/`reload` only) on a background thread.
@@ -235,7 +253,7 @@ pub mod gui_instance {
                 (
                     Start::AlreadyRunning,
                     Some(format!(
-                        "another jankykvm-gui holds the lock but didn't answer `show`: {last}"
+                        "another settings app holds the lock but didn't answer `show`: {last}"
                     )),
                 )
             }

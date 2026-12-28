@@ -350,17 +350,10 @@ fn stage(src: &Source, dir: &Path, v: Version) -> Result<PathBuf, String> {
     unpack(&archive, dir)?;
     let root = dir.join(src.stem(v));
     let exts = if cfg!(windows) { ".exe" } else { "" };
-    let mut need = vec!["jankykvm", "jankykvm-gui"];
-    if cfg!(windows) {
-        need.push("jankykvmd");
-    }
-    for n in need {
-        let p = root.join(format!("{n}{exts}"));
-        if !std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
-            return Err(format!("{name} has no {n}{exts}"));
-        }
-    }
     let cli = root.join(format!("jankykvm{exts}"));
+    if !std::fs::symlink_metadata(&cli).is_ok_and(|m| m.is_file()) {
+        return Err(format!("{name} has no jankykvm{exts}"));
+    }
     let out = command(&cli)
         .arg("--version")
         .stdin(Stdio::null())
@@ -486,7 +479,7 @@ pub fn check_tool(p: &Path) -> Result<(), String> {
 
 /// A command that never flashes a console window on Windows. With no console
 /// of its own (GUI) it gets a hidden one; output still goes where it's sent.
-fn command(exe: &Path) -> Command {
+pub fn command(exe: &Path) -> Command {
     #[allow(unused_mut)]
     let mut c = Command::new(exe);
     #[cfg(windows)]

@@ -43,11 +43,14 @@ pub(crate) fn init(explicit: Option<PathBuf>, trigger: VidPid, force: bool) -> R
 
 pub(crate) fn check(explicit: Option<PathBuf>) -> Res {
     let path = resolve_path(explicit)?;
-    let cfg = Config::load(&path)?;
+    let mut cfg = Config::load(&path)?;
     println!("{}: syntax and static rules OK", path.display());
     let backend = jankykvm_display::detect()?;
     let displays = backend.list()?;
     let mut known: Vec<&str> = displays.iter().map(|d| d.key.as_str()).collect();
+    for (old, new) in cfg.follow_serial_changes(&known) {
+        println!("  note: {new} uses the rule for {old} (same model, its EDID serial changed)");
+    }
     for r in &cfg.displays {
         if !known.contains(&r.key.as_str()) {
             println!(

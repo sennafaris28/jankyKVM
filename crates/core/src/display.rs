@@ -127,6 +127,36 @@ pub fn is_meaningful_serial(s: &str) -> bool {
     !digits.chars().all(|c| c == '0')
 }
 
+/// All-ones numeric serial (`0xffffffff`): what an unprogrammed EDID field
+/// reads as. It still makes a key (existing configs use it), but it doesn't
+/// identify a monitor. Seen live on Windows (28/12/2026): the same XG27AQDMG
+/// reported it at one connection and a real serial descriptor at another.
+fn is_filler_serial(s: &str) -> bool {
+    s.eq_ignore_ascii_case("0xffffffff")
+}
+
+/// Could two different keys be one monitor whose EDID serial came and went?
+/// Same vendor and model, and exactly one of the serials is filler. Two real
+/// serials are always two monitors. Callers must also rule out ambiguity
+/// ([`crate::config::Config::follow_serial_changes`]).
+pub fn differs_only_by_filler_serial(a: &str, b: &str) -> bool {
+    match (edid_key_parts(a), edid_key_parts(b)) {
+        (Some((ma, sa)), Some((mb, sb))) => {
+            ma == mb && is_filler_serial(sa) != is_filler_serial(sb)
+        }
+        _ => false,
+    }
+}
+
+/// `edid:V:M:S` as (`edid:V:M`, `S`); `None` for connector keys and for keys
+/// disambiguated by connector (several monitors share those).
+pub fn edid_key_parts(key: &str) -> Option<(&str, &str)> {
+    if !key.starts_with("edid:") || key.contains('@') {
+        return None;
+    }
+    key.rsplit_once(':')
+}
+
 /// Key-sanitise one component: `:` is the separator, so it's replaced.
 fn part(s: &str) -> String {
     s.trim().replace(':', "_")

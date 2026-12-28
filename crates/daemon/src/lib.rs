@@ -19,6 +19,7 @@ pub mod session;
 pub mod session_macos;
 #[cfg(windows)]
 pub mod session_windows;
+pub mod sound;
 #[cfg(windows)]
 mod win;
 
@@ -138,7 +139,7 @@ static LOG_FILE: std::sync::OnceLock<Mutex<std::fs::File>> = std::sync::OnceLock
 const LOG_ROTATE_BYTES: u64 = 1024 * 1024;
 
 /// Send the daemon's log lines to `path` (0600, appended) instead of stderr.
-/// For `jankykvmd` on Windows, which has no console. If the file is over 1 MiB
+/// For `jankykvm run --background`, which has no console. If the file is over 1 MiB
 /// it's moved to `<path>.old` first, so it can't grow without bound across
 /// restarts. Call once, before [`run`].
 pub fn log_to_file(path: &std::path::Path) -> Result<(), String> {
@@ -179,6 +180,20 @@ fn stderr_log(l: String) {
 #[cfg(windows)]
 pub fn user_sid() -> Result<String, String> {
     win::my_sid()
+}
+
+/// Windows before 11 24H2 ignores our manifest and opens a console window for
+/// a console program started without one (Task Scheduler, Explorer). Close it
+/// if we're its only user. In somebody's terminal this does nothing.
+pub fn close_own_console() {
+    #[cfg(windows)]
+    win::close_own_console();
+}
+
+/// Ask for a .wav with the system's file dialog (Windows only; blocks).
+#[cfg(windows)]
+pub fn pick_wav() -> Option<String> {
+    win::pick_wav()
 }
 
 /// Feed a watcher's events into the loop from its own thread. Each event is
@@ -277,6 +292,8 @@ pub fn run(config_path: PathBuf) -> Result<(), String> {
         config_path,
         placements: Placements::default_path(),
         write_apply_log: true,
+        sounds: true,
+        sounds_started: 0,
         act_counter: None,
         periodic,
         stats,
@@ -302,6 +319,10 @@ pub struct Daemon<'a> {
     pub placements: Option<PathBuf>,
     /// Append real applies to `~/.local/state/jankykvm/apply.log` (off in tests/soak).
     pub write_apply_log: bool,
+    /// Play the configured sounds, via a helper process (off in tests/soak).
+    pub sounds: bool,
+    /// How many helper processes that took (`children_spawned` in `stats`).
+    pub sounds_started: u64,
     /// Bumped after every finished apply decision (soak harness pacing).
     pub act_counter: Option<Arc<std::sync::atomic::AtomicU64>>,
     /// 60 s self-metrics + watchdog.
@@ -387,6 +408,16 @@ impl Daemon<'_> {
                             self.write_apply_log,
                             &mut *self.log,
                         );
+                        // Only for the dongle itself, not for re-applying a
+                        // layout because a monitor was plugged in.
+                        if self.sounds
+                            && self.pipeline.presence_changed(present)
+                            && matches!(out, Outcome::Applied | Outcome::Noop)
+                            && cfg.sound.audible(event)
+                        {
+                            self.sounds_started += 1;
+                            sound::spawn_player(&self.config_path, event, stderr_log);
+                        }
                         self.pipeline
                             .finished(Instant::now(), event, present, since, &out);
                         // Our own change isn't a hotplug.
@@ -417,14 +448,17 @@ impl Daemon<'_> {
     /// Labels of the configured monitors among `keys` (others are ignored:
     /// the profiles don't mention them).
     fn configured_labels<'k>(&self, keys: impl Iterator<Item = &'k String>) -> Vec<String> {
-        let cfg = self.pipeline.config();
-        keys.filter_map(|k| {
-            cfg.displays
-                .iter()
-                .find(|r| &r.key == k)
-                .map(|r| r.label.clone().unwrap_or_else(|| r.key.clone()))
-        })
-        .collect()
+        let mut cfg = self.pipeline.config().clone();
+        let keys: Vec<&str> = keys.map(String::as_str).collect();
+        cfg.follow_serial_changes(&keys);
+        keys.into_iter()
+            .filter_map(|k| {
+                cfg.displays
+                    .iter()
+                    .find(|r| r.key == k)
+                    .map(|r| r.label.clone().unwrap_or_else(|| r.key.clone()))
+            })
+            .collect()
     }
 
     fn reload(&mut self) -> String {
@@ -482,7 +516,7 @@ impl Daemon<'_> {
                 "max_thread_growth": self.periodic.watchdog.thread_growth,
                 "baseline": self.periodic.watchdog.baseline(),
             },
-            "children_spawned": 0,
+            "children_spawned": self.sounds_started,
             "latency_ms": lat.map(|(p50, p95, max)| serde_json::json!({"p50": p50, "p95": p95, "max": max})),
         });
         *self.stats.lock().unwrap_or_else(|e| e.into_inner()) = v.to_string();
@@ -567,6 +601,8 @@ mod tests {
             config_path: PathBuf::from("/nonexistent"),
             placements: None,
             write_apply_log: false,
+            sounds: false,
+            sounds_started: 0,
             act_counter: None,
             periodic: metrics::Periodic::new(&Default::default(), Duration::from_secs(3600)),
             stats: Arc::new(Mutex::new(String::new())),
@@ -617,6 +653,8 @@ mod tests {
             config_path: PathBuf::from("/nonexistent"),
             placements: None,
             write_apply_log: false,
+            sounds: false,
+            sounds_started: 0,
             act_counter: None,
             periodic: metrics::Periodic::new(&Default::default(), Duration::from_secs(3600)),
             stats: Arc::new(Mutex::new(String::new())),
