@@ -12,7 +12,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 repo=sennafaris28/jankyKVM
-pub=crates/update/release-key.pub
+pub=$PWD/crates/update/release-key.pub
 tag=${1:?usage: scripts/sign-release.sh vX.Y.Z [secret key file]}
 key=${2:-$HOME/.minisign/minisign.key}
 
@@ -21,7 +21,9 @@ for t in gh minisign sha256sum; do
   command -v "$t" >/dev/null || { echo "$t isn't installed" >&2; exit 1; }
 done
 [[ -f $key ]] || { echo "no secret key at $key" >&2; exit 1; }
-grep -q '^RW' "$pub" || { echo "$pub still holds the placeholder" >&2; exit 1; }
+key=$(realpath "$key")
+# RW = Ed25519, U0w..U0z = SLH-DSA (what minisign 2 makes; needs minisign 2).
+grep -qE '^(RW|U0[w-z])' "$pub" || { echo "$pub still holds the placeholder" >&2; exit 1; }
 
 # What GitHub built must be what this checkout tagged.
 mine=$(git rev-parse --verify "refs/tags/$tag^{commit}")
@@ -34,19 +36,24 @@ if [[ $theirs != "$mine" || $built != "$mine success" ]]; then
 fi
 
 dir=$(mktemp -d)
-trap 'rm -rf "$dir"' EXIT
+trap 'cd / && rm -rf "$dir"' EXIT
 gh release download "$tag" --repo "$repo" --dir "$dir" --pattern "jankykvm-$tag-*.tar.gz" \
   --pattern "jankykvm-$tag-*.zip" --pattern SHA256SUMS
 (cd "$dir" && sha256sum -c SHA256SUMS)
 
-files=("$dir"/jankykvm-"$tag"-*)
+# Work inside the folder: minisign 2 on Windows signs the path as given, and
+# the updater needs the bare file name (a full path would also leak).
+cd "$dir"
+files=(jankykvm-"$tag"-*)
 echo "Signing ${#files[@]} archives of $tag (commit ${mine:0:12})."
 # Signs each file separately; the signed comment holds its name.
 minisign -S -s "$key" -m "${files[@]}"
 for f in "${files[@]}"; do
-  minisign -V -q -p "$pub" -m "$f"
+  # minisign 2 names SLH-DSA signatures .minisig2; the updater looks for .minisig.
+  [[ ! -f $f.minisig2 ]] || mv "$f.minisig2" "$f.minisig"
+  minisign -V -q -p "$pub" -x "$f.minisig" -m "$f"
   # The updater needs the exact file name in the signed comment.
-  grep -qF "file:$(basename "$f")" "$f.minisig" || { echo "no file name in $f.minisig" >&2; exit 1; }
+  grep -qF "file:$f"$'\t' "$f.minisig" || { echo "no file name in $f.minisig" >&2; exit 1; }
 done
 gh release upload "$tag" "${files[@]/%/.minisig}" --repo "$repo" --clobber
 echo "Done: \`jankykvm update\` now offers $tag."

@@ -45,7 +45,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api "repos/$REPO/contents/crates/update/release-key.pub?ref=$TAG" \
-            -H 'Accept: application/vnd.github.raw+json' | grep '^RW'
+            -H 'Accept: application/vnd.github.raw+json' | grep -E '^(RW|U0[w-z])'
 
       - name: Create release
         env:
@@ -63,7 +63,7 @@ jobs:
 
           **Quick start**: unpack, then `./jankykvm doctor`, `./jankykvm config init --trigger <VID:PID>`, `./jankykvm service install --dry-run`, then `./jankykvm service install`. The README in each archive has the details and the Windows/macOS test scripts.
 
-          **Already on 0.1.9 or newer?** Use "Check for updates" in the tray menu, or `jankykvm update`. It installs a release only once it's signed (`.minisig` files below).
+          **On 0.1.10 or older?** Install this one by hand once: the signing key changed. **Already on 0.1.11 or newer?** Use "Check for updates" in the tray menu, or `jankykvm update`. It installs a release only once it's signed (`.minisig` files below).
 
           **Linux GUI** needs `libfontconfig1` (installed on any desktop).
           **macOS**: the binaries aren't signed or notarized. After you've checked the SHA256 sum, clear the quarantine flag: `xattr -d com.apple.quarantine jankykvm`.

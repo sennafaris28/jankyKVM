@@ -1,1 +1,2 @@
 crates/update/tests/fixtures/** -text
+*.sh text eol=lf

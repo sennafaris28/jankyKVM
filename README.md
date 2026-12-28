@@ -715,17 +715,17 @@ From the GUI, the installer's output goes to `update.log` in the state dir. On L
 
 **Installed vs. running version.** Login always starts the *installed* copy. Opening an `.exe` from a downloaded folder doesn't update it. `jankykvm doctor`, `jankykvm update` and the Status tab show a mismatch.
 
-**0.1.9 can't update itself to 0.1.10 or later:** it expects the three separate programs in the archive. Install 0.1.10 by hand once (`jankykvm service install`).
+**0.1.9 and 0.1.10 can't update themselves:** the signing key was replaced in 0.1.11 (and 0.1.9 expects three separate programs in the archive). Install 0.1.11 or later by hand once (`jankykvm service install`).
 
 ### Releasing
 
-Once, on the owner's machine (Linux: `sudo apt install minisign`):
+Once, on the owner's machine, with minisign 2 (Windows: `winget install --id jedisct1.minisign --exact`, and run these in Git Bash). The current key is an SLH-DSA one, which minisign 0.12 and older can't use:
 
 ```bash
-mkdir -p ~/.minisign && minisign -G -p crates/update/release-key.pub -s ~/.minisign/minisign.key
+mkdir -p ~/.minisign && minisign -G -p new-release-key.pub -s ~/.minisign/minisign.key
 ```
 
-Pick a strong password, and keep an offline backup of the key file. Commit only `release-key.pub`. The release workflow refuses to build while it's the placeholder. If the key is lost or replaced, every PC needs one manual install to get the new public key.
+Pick a strong password, and keep an offline backup of the key file. Copy the new `.pub` over `crates/update/release-key.pub` and commit only that. The release workflow refuses to build while it's the placeholder. If the key is lost or replaced, every PC needs one manual install to get the new public key.
 
 For each release: bump the version, tag, wait for the green build, then `scripts/sign-release.sh vX.Y.Z`. Until that has run, the updater reports the release as "not signed yet".
 

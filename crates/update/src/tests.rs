@@ -191,3 +191,25 @@ fn system_curl_is_found_and_runs() {
         .unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("curl "));
 }
+
+#[test]
+fn accepts_minisign_2_signatures() {
+    let read = |n: &str| std::fs::read_to_string(fixtures().join(n)).unwrap();
+    let key = PublicKey::decode(&read("test-key-slh.pub")).unwrap();
+    let sig = read("slh.minisig");
+    assert!((sig.len() as u64) < MAX_SIG);
+    let file = fixtures().join("v9.9.9").join(NAME);
+    verify(&key, &sig, &file, NAME).unwrap();
+    assert!(verify(&key, &sig, &fixtures().join("test-key.pub"), NAME).is_err());
+    // The two kinds of key don't accept each other's signatures.
+    let old = PublicKey::decode(&read("test-key.pub")).unwrap();
+    assert!(verify(&old, &sig, &file, NAME).is_err());
+    let old_sig = read(&format!("v9.9.9/{NAME}.minisig"));
+    assert!(verify(&key, &old_sig, &file, NAME).is_err());
+}
+
+/// A release can't go out with a key the updater can't read.
+#[test]
+fn compiled_in_key_is_usable() {
+    PublicKey::decode(RELEASE_KEY).unwrap();
+}
